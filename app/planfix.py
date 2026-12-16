@@ -213,7 +213,7 @@ def read_once(rid,release,offset,children,last_attempt):
                 params.update(fields='id,name,status,dateOfLastUpdate',filters=[dict(type=57,operator='equal',value=list(rid))])
             elif children:
                 path = '/rest/task/list'
-                params.update(fields='id,name,status,parent,description,dateOfLastUpdate',
+                params.update(fields='id,name,status,parent,description,dateOfLastUpdate,assignees',
                               filters=[dict(type=307, operator='equal', value=rid)])
             else:
                 path = f'/rest/task/{rid}/checklist/list'
@@ -289,6 +289,22 @@ def walk(roots):
         stack.extend((child, depth+1) for child in reversed(row.get('children',[])))
 
 
+EMPLOYEE=re.compile(r'user:[1-9][0-9]{0,14}')
+
+
+def assignee(group):
+    """Return a single personal assignment, never a group, contact or the assigner."""
+    people=group.get('users')
+    if not isinstance(people,list) or len(people)!=1 or any(v for k,v in group.items() if k!='users'):
+        return None
+    person=people[0]
+    who=person.get('id') if isinstance(person,dict) else person
+    if not isinstance(who,str) or not EMPLOYEE.fullmatch(who):
+        return None
+    name=person.get('name') if isinstance(person,dict) else None
+    return dict(id=who,name=' '.join(name.split())[:100] if isinstance(name,str) else '')
+
+
 def checklist(tid, *, children=False):
     """Filter 307 returns the task tree. Ordinary checklist items have their own ID space."""
     tid = release_id(tid)
@@ -317,6 +333,8 @@ def checklist(tid, *, children=False):
                 except (ValueError, AttributeError):
                     raise Problem('Planfix не вернул статус подзадачи.',502) from None
                 row.update(status=status, done=status.casefold().replace('ё','е') in FINISHED)
+                if parent==tid and isinstance(item.get('assignees'),dict):
+                    row['owner']=assignee(item['assignees'])
                 if modified(item):
                     row['modified']=modified(item)
             else:
@@ -357,6 +375,8 @@ def task_headers(tasks):
 def task_details(tid,header=None,previous=None):
     item = header or fetch(tid,release=False)
     item['subtasks'] = checklist(tid,children=True)
+    # Keep identities out of the checklist returned by the board and document APIs.
+    item['assignments']={str(c['id']):c.pop('owner') for c in item['subtasks'] if 'owner' in c}
     # Fast mode reuses only confirmed empty ordinary lists of known, unchanged nodes.
     # The subtask tree, bug descriptions and all nonempty lists are always reloaded.
     reuse=previous and previous.get('treeLoaded') and task_checks(previous) is not None

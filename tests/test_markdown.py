@@ -545,3 +545,54 @@ class MarkdownTests(unittest.TestCase):
         self.assertEqual(files[0].read_bytes(),REPORT)
         self.assertEqual(self.c.request('/file/1/view'),REPORT)
         self.assertIn('text/markdown',self.c.headers['Content-Type'])
+
+    def test_issue_legacy_details_remain_complete(self):
+        old='1. Сделать первое\n  2. Сделать второе\n  Ожидалось · Хорошо\n  Факт · '+('Текст '*150)+'конец\n  Проверено · 2/2'
+        report=REPORT.decode().replace('- Платформы: mobile\n','  '+old+'\n- Платформы: mobile\n')
+        result=self.c.request(QA,report.encode(),headers=MD)
+        issue=self.c.request('/api/board/800/901')['tasks'][0]['issues'][0]
+        self.assertEqual(issue['expected'],'Хорошо')
+        self.assertTrue(issue['actual'].endswith('конец'))
+        self.assertEqual(issue['steps'],'1. Сделать первое\n2. Сделать второе')
+        self.assertEqual(issue['environment'],'Мобильный веб')
+        self.assertEqual(issue['reproduced'],'2/2')
+        self.assertEqual(self.c.request('/api/report-view/'+str(result['id']))[-1]['actual'],issue['actual'])
+        self.assertEqual(self.c.request(QA),report.encode())
+
+    def test_inline_image_and_separate_video_validation_and_permissions(self):
+        import base64
+        self.c.request('/api/password',dict(password='test-password'))
+        key={'HTTP_X_QA_CODEX':self.c.request('/api/codex',dict(action='create'))['token']}
+        upload='/api/reports/media'
+        png='iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII='
+        client=Browser(self)
+        webm=b'\x1aE\xdf\xa3test-webm-fixture'
+        headers={**key,'CONTENT_TYPE':'video/webm'}
+        client.request(upload,webm,401,{'CONTENT_TYPE':'video/webm'})
+        client.request(upload,webm,415,{**key,'CONTENT_TYPE':'image/svg+xml'})
+        client.request(upload,b'<html>wrong</html>',422,headers)
+        video=client.request(upload,webm,headers=headers)
+        self.assertEqual(client.request(upload,webm,headers=headers),video)
+        for invalid in ('![bad](https://example.org/image)','[a](file:///a)','![x](data:image/png;base64,@@@)',
+                        '![bad](data:text/html;base64,QUJD)','![video]('+video['url']+')'):
+            self.c.request(QA,REPORT+('- Медиа: '+invalid+'\n').encode(),422,MD)
+        raw=(REPORT.decode().split('- Описание:')[0]+'- Окружение: Android 16\n- Шаги: Открыть\n'
+             '- Ожидаемый результат: Одна встреча\n- Фактический результат: Две встречи\n'
+             '- Медиа: ![Снимок](data:image/png;base64,'+png+')\n  [Запись]('+video['url']+')\n').encode()
+        result=client.request(QA,raw,headers={**key,**MD})
+        view='/api/report-view/'+str(result['id'])
+        client.request(view,None,401)
+        client.request(video['url'],None,401)
+        client.request(video['url'],None,403,key)
+        doc=self.c.request(view)
+        self.assertNotIn('base64',str(doc))
+        issue=self.c.request('/api/board/800/901')['tasks'][0]['issues'][0]
+        self.assertEqual(issue['expected'],'Одна встреча')
+        self.assertEqual(issue['actual'],'Две встречи')
+        self.assertEqual(issue['media'],doc[-1]['media'])
+        self.assertEqual(self.c.request(issue['media'][0]['url']),base64.b64decode(png))
+        self.assertEqual(self.c.request(video['url'],None,206,{'HTTP_RANGE':'bytes=3-6'}),webm[3:7])
+        self.assertEqual(self.c.request(video['url'],None,206,{'HTTP_RANGE':'bytes=-2'}),webm[-2:])
+        self.c.request(video['url'],None,416,{'HTTP_RANGE':'bytes=250-'})
+        self.assertEqual(self.c.request(QA),raw)
+        self.assertNotIn('base64',self.c.request(BASE+'plan.md').decode())

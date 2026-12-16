@@ -15,6 +15,7 @@ function profileFields(){
     <label class="form">Отображаемое имя<input name="name" required maxlength="60" value="${esc(me.name)}"></label>
     <label class="form">Релиз при входе<select name="pinned"><option value="">Последний релиз</option>${releaseOptions(session.preferences?.pinned)}</select></label>
     <label class="row"><input type="checkbox" name="compact" ${session.preferences?.compact?'checked':''}>Компактные карточки</label>
+    ${editable()?autoFollowField():''}
     ${msg}<button class="btn">Сохранить профиль</button></form>`
 }
 function missingSources(){
@@ -483,7 +484,7 @@ function taskPage(t){
     ${t.removedIssues.map(i=>`<div class="between wrapline"><span>${esc(i.code)} · ${esc(i.title)}</span>${review(i,false)}</div>`).join('')}</details>`:'';
   const bugRows=t.issues.map(i=>`<details class="issue-row" ${i===selected?'open id="focus-issue"':''}>
     <summary>${icon('bug')}<span><small>${esc([i.code,i.priority,i.severity].filter(Boolean).join(' · '))}</small><strong>${esc(i.title)}</strong></span>${arrow}</summary>
-    <div class="stack"><p>${esc(i.summary||'Подробности в отчёте')}</p>${review(i,true)}</div></details>`).join('');
+    ${issueBody(i,review(i,true))}</details>`).join('');
   shell(fromBook?'taskbook':'board',`<article class="task-detail">
     ${fromBook?`<a class="go-back" href="#taskbook">${icon('back')} К задачнику</a>`:
       `<a class="go-back" href="${boardUrl(board.id)}">${icon('back')} ${planfixMode?'Баги Planfix':showingBugs?'Баги QA':'Задачи'} · ${esc(board.tag)}</a>`}

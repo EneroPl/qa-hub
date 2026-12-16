@@ -3,7 +3,7 @@ import logging
 from waitress import serve
 from app.storage import init
 from app.server import app, check_origin, ORIGIN, PORT
-from app import planfix
+from app import planfix, follows, live
 
 
 def main():
@@ -12,6 +12,8 @@ def main():
     check_origin()
     planfix.start()
     planfix.start_scheduler()
+    follows.start()
+    live.start()
     print('Yourgood QA', ORIGIN, flush=True)
     serve(app, host='127.0.0.1', port=PORT, threads=3, max_request_body_size=65*1024*1024,
           inbuf_overflow=256*1024, outbuf_overflow=512*1024, outbuf_high_watermark=1024*1024,

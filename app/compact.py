@@ -46,7 +46,8 @@ def brief(ref,path,tag,bug):
     issue=next((b for b in bugs if str(b['id'])==bug),None)
     if not issue:
         raise Problem('Такого активного бага QA нет.',404)
-    result['bug']={k:issue[k] for k in ('id','title','summary','criterion','severity','priority','platforms') if k in issue}
+    result['bug']={k:issue[k] for k in ('id','title','summary','criterion','severity','priority','platforms',
+                                       'environment','steps','expected','actual','media') if issue.get(k)}
     criterion=next((c for c in data['checks'] if c['id']==issue.get('criterion')
                     and regression._belongs(c,ref['task'],tag)),None)
     if criterion:
@@ -84,7 +85,7 @@ def observations(ref,path,tag,entries):
     for i in reversed(range(len(lines))):
         section=md.PART.fullmatch(lines[i])
         if section and section[2] in changes:
-            pos=next(j for j in range(i+1,len(lines)) if lines[j].startswith('- Описание: '))+1
+            pos=next(j for j in range(i+1,len(lines)) if lines[j].startswith(('- Описание: ','- Фактический результат: ')))+1
             while pos<len(lines) and (lines[pos].startswith('  ') or not lines[pos].strip()):
                 pos+=1
             while not lines[pos-1].strip():

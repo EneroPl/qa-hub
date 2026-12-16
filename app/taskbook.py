@@ -103,6 +103,9 @@ def subscribe(db,uid,args):
             or not re.fullmatch('[1-9][0-9]{0,9}',tid) or type(active) is not bool):
         raise Problem('Укажите релиз, задачу и действие с подпиской.')
     if not active:
+        # Remember deliberate opt-outs even when the tester follows manually today.
+        db.execute('''INSERT OR IGNORE INTO unfollowed SELECT uid,rid,task FROM subscriptions
+                      WHERE uid=? AND rid=? AND task=?''',(uid,rid,tid))
         db.execute('DELETE FROM subscriptions WHERE uid=? AND rid=? AND task=?',(uid,rid,tid))
     else:
         release=db.execute('SELECT * FROM releases WHERE id=?',(rid,)).fetchone()
@@ -111,15 +114,22 @@ def subscribe(db,uid,args):
             raise Problem('Задачи нет в этом релизе.',404)
         if closed(release['status']):
             raise Problem('Релиз уже завершён или в архиве.',409)
-        now=int(time.time())
-        added=db.execute('INSERT OR IGNORE INTO subscriptions VALUES(?,?,?,?)',(uid,rid,tid,now)).rowcount
-        if added:
-            tested=db.execute('SELECT 1 FROM tested_tasks WHERE rid=? AND task=?',(rid,tid)).fetchone()
-            _,active_now=signals(release['tag'],source,bool(tested))
-            for (kind,_),reason in active_now.items():
-                db.execute('''INSERT INTO chronicle(uid,rid,task,kind,reason,created)
-                              VALUES(?,?,?,?,?,?)''',(uid,rid,tid,kind,reason,now))
+        db.execute('DELETE FROM unfollowed WHERE uid=? AND rid=? AND task=?',(uid,rid,tid))
+        db.execute('DELETE FROM auto_follows WHERE uid=? AND rid=? AND task=?',(uid,rid,tid))
+        add(db,uid,rid,tid,release['tag'],source)
     return dict(subscribed=active,unread=unread(db,uid))
+
+
+def add(db,uid,rid,tid,tag,source):
+    now=int(time.time())
+    if not db.execute('INSERT OR IGNORE INTO subscriptions VALUES(?,?,?,?)',(uid,rid,tid,now)).rowcount:
+        return False
+    tested=db.execute('SELECT 1 FROM tested_tasks WHERE rid=? AND task=?',(rid,tid)).fetchone()
+    _,active_now=signals(tag,source,bool(tested))
+    for (kind,_),reason in active_now.items():
+        db.execute('''INSERT INTO chronicle(uid,rid,task,kind,reason,created)
+                      VALUES(?,?,?,?,?,?)''',(uid,rid,tid,kind,reason,now))
+    return True
 
 
 def mark(db,uid,args):
@@ -154,6 +164,10 @@ def observe(db,release,items,old,now):
             db.execute('''INSERT INTO chronicle(uid,rid,task,kind,reason,created)
                           SELECT uid,rid,task,?,?,? FROM subscriptions WHERE rid=? AND task=?''',
                        (kind,reason,now,rid,tid))
+    # Existing followers received transitions above. New followers receive active
+    # handoffs exactly once here, even when assignment and retest changed together.
+    from . import follows
+    follows.reconcile(db,release=release,items=items)
 
 
 def page(db,uid,query):
@@ -163,6 +177,7 @@ def page(db,uid,query):
         raise Problem('Неизвестный фильтр хроники.')
     subscribed={(s['rid'],s['task']):s['created'] for s in db.execute(
         'SELECT * FROM subscriptions WHERE uid=?',(uid,))}
+    automatic={tuple(row) for row in db.execute('SELECT rid,task FROM auto_follows WHERE uid=?',(uid,))}
     cards={}
     stale=[]
     for r in db.execute('SELECT * FROM releases WHERE id IN (SELECT rid FROM subscriptions WHERE uid=?)',(uid,)):
@@ -175,6 +190,7 @@ def page(db,uid,query):
             if key not in subscribed:
                 continue
             cards[key]=card(r,tid,item,subscribed[key])
+            cards[key]['automatic']=key in automatic
     rows=db.execute('''SELECT * FROM chronicle WHERE uid=? AND id<?
                        AND (?='all' OR viewed IS NULL) ORDER BY id DESC LIMIT 51''',
                     (uid,int(cursor) if cursor else 2**63-1,mode)).fetchall()

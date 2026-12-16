@@ -332,7 +332,7 @@ class ReleaseTests(unittest.TestCase):
             result = planfix.checklist('901',children=True)
         self.assertEqual(conn.request.call_args.args,('POST','/rest/task/list'))
         self.assertEqual(json.loads(conn.request.call_args.kwargs['body']), dict(
-            fields='id,name,status,parent,description,dateOfLastUpdate',offset=0,pageSize=100,
+            fields='id,name,status,parent,description,dateOfLastUpdate,assignees',offset=0,pageSize=100,
             filters=[dict(type=307,operator='equal',value=901)]))
         self.assertEqual([s['done'] for s in result],[True]*4+[False]*5)
         self.assertEqual([s['status'] for s in result],names)

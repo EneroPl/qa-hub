@@ -38,7 +38,7 @@ def details(path):
     for index, i in enumerate(data['issues']):
         if not i.get('incidental') and not i.get('technical'):
             issues.append(dict(key=str(index+1), code=safe(i['id'],80),
-                               title=safe(i.get('title')) or safe(i['id'],80),
+                               title=i['title'], detail=mdreports.issue_details(data,i),
                                summary=safe(i.get('summary'),650), priority=safe(i.get('priority'),30),
                                severity=safe(i.get('severity'),40)))
     platforms = data.get('platforms')
@@ -182,7 +182,12 @@ def build(db, rid, only=None):
             if path.is_file():
                 bugs, checks = details(path)
                 hidden=set(report.get('dismissed',[]))
-                for bug in bugs:
+                for original in bugs:
+                    bug=original.copy()
+                    detail=bug.pop('detail')
+                    if only:
+                        bug.update(detail)
+                        bug['summary']=detail.get('note') or detail['actual']
                     if int(bug['key']) in linked:
                         continue
                     target=removed if int(bug['key']) in hidden else issues

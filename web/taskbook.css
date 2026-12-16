@@ -114,3 +114,8 @@ main.wrap:has(.taskbook){padding-block:20px}
 @media(max-width:480px){
  .book-badge{position:absolute;left:calc(50% + 9px);top:2px;font-size:10px;line-height:16px;min-width:16px;padding:0 4px}
 }
+.auto-follow{border-top:1px solid var(--edge);padding-top:14px;display:grid;gap:6px}
+.auto-follow .muted,.employee-link{font-size:13px;line-height:1.5}
+.auto-follow .row input{flex:none}
+.employee-link{justify-self:start;min-height:28px;white-space:normal;overflow-wrap:anywhere;text-align:left}
+#employee-link select{max-width:100%;min-width:0}

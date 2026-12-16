@@ -1,7 +1,42 @@
 'use strict';
 let bookTimer,bookData,bookOwner,bookRequest=0,bookSyncTimer,bookSync;
 let bookFilter='unread',bookMobile='tasks',bookFolded=false;
+let liveWS,liveOwner,liveReconnect,liveRefresh,liveKeys,liveReady=false,liveDelay=1000;
 const taskLink=t=>`#releases/${t.release}/${t.id}?from=taskbook`;
+
+function employeeLink(p){
+  return `<button type="button" class="text-btn employee-link" data-act="employee" data-uid="${p.id}">
+    ${icon('link')}${p.employee?'Planfix · '+esc(p.employee):'Связать с Planfix'}</button>`
+}
+
+function autoFollowField(){
+  const {employee,enabled}=session.autoFollow||{};
+  return `<div class="auto-follow"><label class="row">
+    <input type="checkbox" role="switch" name="autoSubscribe" ${!employee?'disabled':''} ${enabled?'checked':''}>
+    Автоподписка на задачи</label>
+    <p class="muted">${employee?`Planfix · ${esc(employee)}. Назначенные вам тесты добавят основные задачи в Задачник. При отключении останутся ручные подписки.`:
+      me.role==='admin'?'Привяжите свой профиль к сотруднику Planfix.':'Попросите администратора привязать ваш профиль к сотруднику Planfix.'}</p>
+    ${!employee&&me.role==='admin'?employeeLink(me):''}</div>`
+}
+
+async function employeeDialog(person){
+  if(!person)return;
+  const nav=navigation;
+  const options=await api('planfix/accounts');
+  if(nav!==navigation)return;
+  if(person.employee&&!options.some(o=>o.id===person.employee))options.push({id:person.employee});
+  modal('Сотрудник Planfix',`<form class="stack" id="employee-link" data-uid="${person.id}" data-previous="${esc(person.employee||'')}">
+    <p>${esc(person.name)} · @${esc(person.login)}</p>
+    <label class="form">Исполнитель тестов<select name="employee">
+      <option value="">Без привязки</option>
+      ${options.map(o=>`<option value="${esc(o.id)}" ${o.id===person.employee?'selected':''}>${esc([o.name,o.id].filter(Boolean).join(' · '))}</option>`).join('')}
+      <option value="custom">Ввести ID вручную</option></select></label>
+    <div hidden id="employee-number"><label class="form">ID сотрудника<input disabled name="number" placeholder="user:123" maxlength="20" required></label></div>
+    <p class="muted">Список составлен по тестовым подзадачам. Автоподписку каждый включает сам в профиле.${person.employee?' Смена или снятие привязки отключит её и уберёт автоматические подписки.':''}</p>
+    ${msg}<button class="btn primary">Сохранить привязку</button></form>`);
+  const field=$('#employee-link select');
+  field.onchange=()=>{$('#employee-number').hidden=$('#employee-number input').disabled=field.value!=='custom'}
+}
 
 function ticketBell(t){
   const label=t.subscribed?'Отписаться от задачи':'Подписаться на задачу';
@@ -19,6 +54,8 @@ async function changeSubscription(onCard,button,nav){
     const data=await api('taskbook/subscription',{release:release.id,task:task.id,subscribe:!target.subscribed});
     if(nav!==navigation||release!==board)return;
     target.subscribed=data.subscribed;
+    const key=release.id+'/'+task.id;
+    if(liveKeys)data.subscribed?liveKeys.add(key):liveKeys.delete(key);
     taskbookBadge(data.unread);
     if(!onCard)$('#subscription').innerHTML=subscriptionControl(release);
     toast(data.subscribed?'Задача добавлена в задачник':'Подписка отменена')
@@ -63,13 +100,88 @@ async function readTaskbook(filter,keep=0){
   return data
 }
 
+function stopLive(){
+  clearTimeout(liveReconnect);clearTimeout(liveRefresh);
+  liveOwner=null;liveKeys=null;liveReady=false;
+  const ws=liveWS;liveWS=null;ws?.close()
+}
+
+function updateBells(){
+  if(!liveKeys||!board||board.subscriptionClosed||!$('.dashboard,.task-detail'))return;
+  const detail=$('#subscription');
+  for(const task of board.tasks){
+    const target=detail?board:task,active=liveKeys.has(board.id+'/'+task.id);
+    if(target.followingPending||target.subscribed===active)continue;
+    target.subscribed=active;
+    if(detail)detail.innerHTML=subscriptionControl(board);
+    else{
+      const bell=$('.ticket[data-task="'+task.id+'"] .ticket-bell');
+      if(bell)bell.outerHTML=ticketBell(task)
+    }
+  }
+}
+
+function refreshLive(){
+  clearTimeout(liveRefresh);
+  const nav=navigation;
+  liveRefresh=setTimeout(async()=>{
+    if(!me||nav!==navigation)return;
+    if(document.hidden)return;
+    if(dlg.open||$('.menu,.panning'))return refreshLive();
+    updateBells();
+    if(!$('.taskbook'))return;
+    const rev=bookRequest;
+    try{
+      const data=await readTaskbook(bookFilter,bookData.events.length);
+      if(nav===navigation&&rev===bookRequest&&JSON.stringify(data)!==JSON.stringify(bookData))renderTaskbook(data)
+    }catch{
+      if(me&&nav===navigation)liveRefresh=setTimeout(refreshLive,5000)
+    }
+  },500)
+}
+
+function startLive(){
+  if(!session.taskbookSocket||session.setup||!window.WebSocket){stopLive();return}
+  if(liveOwner!==me.id)stopLive();
+  if(liveWS)return;
+  clearTimeout(liveReconnect);
+  liveOwner=me.id;
+  const ws=liveWS=new WebSocket(session.taskbookSocket);
+  ws.onmessage=e=>{
+    if(ws!==liveWS||!me)return;
+    const data=JSON.parse(e.data);
+    if(data.uid!==me.id){stopLive();route();return}
+    liveDelay=1000;liveReady=true;
+    const keys=new Set(data.keys);
+    if(liveKeys){
+      const added=data.keys.filter(k=>!liveKeys.has(k)),removed=[...liveKeys].filter(k=>!keys.has(k));
+      const list=arr=>arr.length===1?'№'+arr[0].split('/')[1]:arr.length;
+      const notice=[added.length&&'Добавлено в Задачник · '+list(added),removed.length&&'Убрано из Задачника · '+list(removed)].filter(Boolean);
+      if(notice.length&&!dlg.open)toast(notice.join(' / '))
+    }
+    liveKeys=keys;
+    taskbookBadge(data.unread);
+    refreshLive()
+  };
+  ws.onclose=e=>{
+    if(ws!==liveWS)return;
+    liveWS=null;liveReady=false;
+    if(!me)return;
+    if(e.code===4001){stopLive();route();return}
+    liveReconnect=setTimeout(startLive,liveDelay);
+    liveDelay=Math.min(liveDelay*2,30000)
+  }
+}
+window.addEventListener('pagehide',stopLive);
+document.addEventListener('visibilitychange',()=>{if(!document.hidden&&liveReady)refreshLive()});
+
 function watchTaskbook(){
   clearTimeout(bookTimer);
   const nav=navigation;
   bookTimer=setTimeout(async()=>{
     if(!me||nav!==navigation)return;
     try{
-      if(!document.hidden&&!dlg.open&&!$('.menu,.panning')){
+      if(!liveReady&&!document.hidden&&!dlg.open&&!$('.menu,.panning')){
         const page=$('.taskbook'),rev=bookRequest;
         if(page){
           const data=await readTaskbook(bookFilter,bookData.events.length);
@@ -135,7 +247,7 @@ function bookTicket(t){
     t.tests.length&&t.tests.every(s=>/^(заверш|выполн)/i.test(s))?'ready':'untested';
   const details=t.development.map(d=>'№'+d.id+' · '+d.status).join('\n');
   return `<article class="ticket" data-task="${t.id}"><a draggable="false" href="${taskLink(t)}">
-    <div class="ticket-no" title="${esc(details)}">${icon('test')}№${t.id}<span>${esc(t.tag)}</span>${icon('next')}</div>
+    <div class="ticket-no" title="${esc(details)}">${t.automatic?'<span title="Автоподписка из Planfix">'+icon('bell')+'</span>':icon('test')}№${t.id}<span>${esc(t.tag)}</span>${icon('next')}</div>
     <strong>${esc(t.name)}</strong>
     <span class="readiness ${tone}">${icon(tone==='ready'?'ok':tone==='reopened'?'sync':'dot')}${esc(test)}</span>
     ${!t.development.length?'<span class="muted">Нет подзадачи разработки</span>':''}
@@ -220,8 +332,8 @@ function renderTaskbook(data){
       </div>
       ${data.tasks.length?`${data.stale.length?`<p class="error">Последняя сверка не удалась для ${esc(data.stale.join(', '))}. Показаны сохранённые данные.</p>`:''}
       <div id="kanban">${personalLanes(data.tasks)}</div>`:
-      `<div class="box book-welcome"><div>${icon('bell')}</div><h2>Подпишитесь на первую задачу</h2>
-        <p>Откройте задачу в релизе и нажмите «Подписаться». Здесь появятся ваши задачи по статусам Planfix, а в хронике — уведомления о тестах и ретестах.</p>
+      `<div class="box book-welcome"><div>${icon('bell')}</div><h2>${session.autoFollow?.enabled?'Назначенных задач пока нет':'Подпишитесь на первую задачу'}</h2>
+        <p>${session.autoFollow?.enabled?'Назначенные вам тесты появятся здесь после синхронизации с Planfix. ':''}Нажмите колокольчик на карточке релиза, чтобы добавить задачу вручную.</p>
         <a class="btn primary" href="#releases">${icon('board')}Выбрать задачу в релизе</a></div>`}
     </section>`;
   if(!data.tasks.length)return;

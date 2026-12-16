@@ -186,8 +186,12 @@ def generate(db,board,inputs=None):
             lines.extend(['','### Замечания из отчёта QA'])
         for issue in notes:
             ref=issue.get('criterion')
+            description=issue['summary']
+            for key,label in (('steps','Шаги'),('expected','Ожидалось'),('actual','Факт')):
+                if issue.get(key) and issue[key]!=issue['summary']:
+                    description+=' · '+label+' · '+issue[key]
             lines.append(f"- {safe(issue['id'])}"+(f" · {safe(ref)}" if ref else '')+
-                         f" · {safe(issue.get('title'),500)} — {safe(issue.get('summary'),8000)}")
+                         f" · {safe(issue.get('title'),500)} — {safe(description,8000)}")
     if not any(ROW.fullmatch(s) for s in lines):
         lines.extend(['','Нет багов Planfix или проверок из отчётов QA для этого релиза.'])
     text='\n'.join(lines)+'\n'

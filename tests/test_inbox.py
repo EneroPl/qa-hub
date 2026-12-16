@@ -118,6 +118,7 @@ class IncomingTests(unittest.TestCase):
         self.client.request(INBOX+'/'+self.headers['HTTP_IDEMPOTENCY_KEY'],None,404)
         item=self.owner.request(endpoint)
         self.assertIsNone(item['suggested'])
+        self.assertEqual(item['view'][-1]['code'],'BUG-01')
         selected=next(c for c in item['choices'] if c['task']=='901')
         self.owner.request(endpoint,{**selected,'name':'Changed'},409)
         attached=self.owner.request(endpoint,selected)

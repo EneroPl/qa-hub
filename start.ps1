@@ -4,6 +4,9 @@ $python = Join-Path $PSScriptRoot '.venv\Scripts\python.exe'
 if (-not (Test-Path -LiteralPath $python)) {
     python -m venv .venv
     if ($LASTEXITCODE -ne 0) { throw 'Python 3.11+ required' }
+}
+& $python -c "import importlib.util as u,sys; sys.exit(0 if u.find_spec('waitress') and u.find_spec('websockets') else 1)"
+if ($LASTEXITCODE -ne 0) {
     & $python -m pip install --disable-pip-version-check -r requirements.txt
     if ($LASTEXITCODE -ne 0) { throw 'Dependency installation failed' }
 }

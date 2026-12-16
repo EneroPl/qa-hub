@@ -139,6 +139,9 @@ def submit(db,user,key,args,origin,publish):
                 report=latest['id']
             elif latest is None and md.parse(md.decode(raw))['version']==1:
                 report=publish(db,user,task,raw,False,create='*')['id']
+        if not report:
+            from . import media
+            media.attach(db,uid,entry['body'],False)
         ident=db.execute('''INSERT INTO report_inbox(uid,fingerprint,title,keywords,task,tag,body,created,report)
                  VALUES(?,?,?,?,?,?,?,?,?)''',(uid,fingerprint,entry['title'],json.dumps(entry['keywords'],ensure_ascii=False),
                  entry['task'],entry['tag'],None if report else entry['body'],int(time.time()),report)).lastrowid
@@ -176,7 +179,7 @@ def review(db,user,ident,args,publish,etag):
             old=storage.latest(db,c['task'])
             if old:
                 c.update(previous=etag(db,old),version=old['version'])
-        return dict(id=ident,status='pending',title=row['title'],text=row['body'],task=row['task'],
+        return dict(id=ident,status='pending',title=row['title'],view=md.presentation(row['body'],draft=True),task=row['task'],
                     tag=row['tag'],keywords=entry['keywords'],choices=choices,suggested=resolve(entry,choices))
     selected=next((c for c in choices if c['rid']==args.get('rid') and c['task']==args.get('task')
                    and c['tag']==args.get('tag') and c['name']==args.get('name')),None)

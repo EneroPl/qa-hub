@@ -16,7 +16,8 @@ from wsgiref.util import FileWrapper
 from .storage import (ROOT, TEMP, ROLES, database, public_user, matches, password, plan,
                       latest, publish, cleanup, catalog, location, Problem)
 from .mdreports import TASK
-from . import board, planfix, mdreports as md, regression, storage, compact, inbox, quality, taskbook
+from . import media
+from . import board, planfix, mdreports as md, regression, storage, compact, inbox, quality, taskbook, follows
 
 WEB = ROOT / 'web'
 PORT = int(os.getenv('QA_PORT', '8180'))
@@ -27,6 +28,7 @@ PLANFIX = os.getenv('QA_PLANFIX_ORIGIN', '').rstrip('/')
 LINK_BASE = os.getenv('QA_LINK_BASE', '').rstrip('/') if EXTERNAL else ''
 REVISION = os.getenv('QA_REVISION', 'local')
 AUTH_COOKIE = '__Host-ygqa' if EXTERNAL else 'ygqa'
+LIVE_PORT = 18180 if EXTERNAL else (PORT+10000 if PORT<55536 else PORT-10000)
 PUBLIC = {'/ui.js', '/ui.css', '/brand.svg', '/board.js','/board.css','/markdown.js','/markdown.css',
           '/quality.js','/quality.css','/taskbook.js','/taskbook.css'}
 MARKDOWN = 'text/markdown; charset=utf-8'
@@ -36,6 +38,8 @@ guard = threading.Lock()
 upload_slot = threading.BoundedSemaphore(1)
 APP_CSP = ("default-src 'self'; script-src 'self'; style-src 'self'; object-src 'none'; "
            "frame-ancestors 'none'; base-uri 'none'; form-action 'self'; connect-src 'self'")
+APP_CSP += (' '+' '.join('wss://'+urlsplit(o).netloc for o in (ORIGIN,ALT_ORIGIN) if o)
+            if EXTERNAL else f' ws://127.0.0.1:{LIVE_PORT}')
 log = logging.getLogger('ygqa')
 
 
@@ -171,6 +175,8 @@ def edit_users(db, user, args):
         db.execute('DELETE FROM sessions WHERE uid=?', (target,))
         if args.get('password') or role=='viewer' or active is False:
             db.execute('DELETE FROM codex_keys WHERE uid=?',(target,))
+        if role=='viewer' or active is False:
+            follows.unlink(db,target)
         if role != 'admin' or active is False:
             db.execute('DELETE FROM invitations WHERE issuer=?', (target,))
     else:
@@ -545,6 +551,15 @@ class Request:
                                                  new_report,report_etag))
             if path=='/api/releases' or path.startswith(('/api/releases/','/api/reports/')):
                 return self.documents(db,user)
+            asset=re.fullmatch(rf'/api/media/({media.REF})',path)
+            if asset and not self.post:
+                return media.serve(self,db,user,asset[1])
+            view=re.fullmatch(r'/api/report-view/([1-9][0-9]{0,17})',path)
+            if view and not self.post:
+                row=db.execute('SELECT id,sha FROM reports WHERE id=?',(view[1],)).fetchone()
+                if not row or not location(row['sha']).is_file():
+                    raise Problem('Отчёт не найден.',404)
+                return self.respond(md.presentation(md.render(location(row['sha']),storage.dismissed(db,row['id']))))
             if self.post:
                 if path == '/api/preview':
                     return self.respond(preview(db,user,env))
@@ -560,7 +575,13 @@ class Request:
                 if path == '/api/qa-issue':
                     return self.respond(board.review_issue(db,user,args))
                 if path == '/api/profile':
+                    if 'autoSubscribe' in args:
+                        check_role(user,'tester','admin')
+                        follows.preference(db,user['id'],args)
                     return self.respond(board.profile(db,user['id'],args))
+                if path == '/api/planfix/accounts':
+                    check_role(user,'admin')
+                    return self.respond(follows.link(db,args))
                 if path == '/api/sync':
                     return self.respond(planfix.request_sync(db,user,args),202)
                 if path in ('/api/publish','/api/cancel'):
@@ -598,6 +619,9 @@ class Request:
                                              codexDevices=devices,
                                              inboxCount=inbox.pending(db,user,count=True),
                                              unread=taskbook.unread(db,user['id']),
+                                             autoFollow=follows.profile(db,user['id']),
+                                             taskbookSocket='/api/taskbook/ws' if EXTERNAL else
+                                                 f'ws://127.0.0.1:{LIVE_PORT}/api/taskbook/ws',
                                              codexCreated=key[0] if key else None,
                                              planfix=PLANFIX,linkBase=LINK_BASE,connected=planfix.enabled(),
                                              preferences=board.preferences(db,user['id']),releases=board.releases(db),
@@ -628,7 +652,12 @@ class Request:
                     return self.respond(catalog(db))
                 if path == '/api/users':
                     check_role(user,'admin')
-                    return self.respond([public_user(u) for u in db.execute('SELECT * FROM users ORDER BY id')])
+                    links=dict(db.execute('SELECT uid,employee FROM planfix_accounts'))
+                    return self.respond([dict(public_user(u),employee=links.get(u['id']))
+                                         for u in db.execute('SELECT * FROM users ORDER BY id')])
+                if path == '/api/planfix/accounts':
+                    check_role(user,'admin')
+                    return self.respond(follows.people(db))
                 if path == '/api/invitations':
                     return self.respond(invitations(db,user))
                 if path == '/api/cases':
@@ -649,6 +678,9 @@ class Request:
     def documents(self,db,user):
         # This is the entire allowlist for X-QA-Codex, even when cookies are also sent.
         path,env=self.path,self.env
+        if path=='/api/reports/media' and self.post:
+            check_role(user,'tester','admin')
+            return self.respond(media.upload(db,user['id'],env))
         if path=='/api/reports/inbox' and self.post:
             check_role(user,'tester','admin')
             if env.get('CONTENT_TYPE','').split(';')[0].strip().lower()!='application/json':

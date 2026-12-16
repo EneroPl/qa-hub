@@ -87,7 +87,7 @@ def init_authors(db):
 
 
 def init():
-    for p in (DATA, FILES, TEMP):
+    for p in (DATA, FILES, TEMP, DATA/'media'):
         p.mkdir(parents=True, exist_ok=True)
     with database() as db:
         init_authors(db)
@@ -126,6 +126,22 @@ def init():
           rid INTEGER NOT NULL REFERENCES releases(id) ON DELETE CASCADE,
           task TEXT NOT NULL, created INTEGER NOT NULL, PRIMARY KEY(uid,rid,task));
         CREATE INDEX IF NOT EXISTS subscriptions_by_task ON subscriptions(rid,task);
+        CREATE TABLE IF NOT EXISTS planfix_accounts(
+          uid INTEGER PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+          employee TEXT NOT NULL UNIQUE, enabled INTEGER NOT NULL DEFAULT 0);
+        CREATE TABLE IF NOT EXISTS auto_follows(
+          uid INTEGER NOT NULL, rid INTEGER NOT NULL, task TEXT NOT NULL,
+          PRIMARY KEY(uid,rid,task),
+          FOREIGN KEY(uid,rid,task) REFERENCES subscriptions(uid,rid,task) ON DELETE CASCADE);
+        CREATE TABLE IF NOT EXISTS unfollowed(
+          uid INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+          rid INTEGER NOT NULL REFERENCES releases(id) ON DELETE CASCADE,
+          task TEXT NOT NULL, PRIMARY KEY(uid,rid,task));
+        CREATE TABLE IF NOT EXISTS taskbook_schedule(
+          singleton INTEGER PRIMARY KEY CHECK(singleton=1), checked INTEGER NOT NULL);
+        CREATE TABLE IF NOT EXISTS media_uploads(
+          ref TEXT NOT NULL, uid INTEGER NOT NULL, created INTEGER NOT NULL, used INTEGER NOT NULL DEFAULT 0,
+          PRIMARY KEY(ref,uid));
         CREATE TABLE IF NOT EXISTS tested_tasks(
           rid INTEGER NOT NULL REFERENCES releases(id) ON DELETE CASCADE, task TEXT NOT NULL,
           PRIMARY KEY(rid,task));
@@ -232,6 +248,8 @@ def plan(db, info, user):
 
 
 def publish(db, src, info, uid, revision=1):
+    from . import media, mdreports
+    media.attach(db,uid,mdreports.decode(src.read_bytes()),True)
     dest = location(info['sha'])
     if not dest.exists():
         tmp = TEMP / (secrets.token_hex(20)+'.part')

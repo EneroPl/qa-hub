@@ -4,6 +4,7 @@ import re
 from datetime import date
 
 from .storage import Problem
+from . import media
 
 LIMIT = 2 * 1024 * 1024
 TASK = r'[1-9][0-9]{0,9}'
@@ -13,7 +14,8 @@ VERDICTS = {'ok':'Принять','fix':'На доработку','other':'Бе�
 PLATFORMS = {'pc':'ПК','mobile':'Мобильный веб','a14':'Android 14','a16':'Android 16'}
 PART = re.compile(rf'## (Проверка|Баг|Попутно|Техническое) ({KEY}) · (.+)')
 KINDS = {'Проверка':{'Роль','Условия','Шаги','Ожидание','Платформы','Смоук'},
-         'issue':{'Описание','Проверка','Приоритет','Важность','Платформы'},
+         'issue':{'Описание','Проверка','Приоритет','Важность','Платформы',
+                  'Окружение','Шаги','Ожидаемый результат','Фактический результат','Воспроизведение','Медиа'},
          'report':{'Задача','Версия','Дата','Релиз','Вердикт','Вывод','Ветка','Frontend','Backend'}}
 
 
@@ -57,7 +59,8 @@ def fields(text):
             target, previous = {}, None
             allowed = KINDS.get(kind,KINDS['issue'])
             groups.append((kind,key,name.strip(),target))
-        elif line.startswith('  ') and previous in {'Шаги','Ожидание','Условия','Описание','Вывод'}:
+        elif line.startswith('  ') and previous in {'Шаги','Ожидание','Условия','Описание','Вывод',
+                                                   'Окружение','Ожидаемый результат','Фактический результат','Воспроизведение','Медиа'}:
             target[previous].append(line.strip())
         else:
             m=re.fullmatch(r'- ([^:]+): (.+)',line)
@@ -99,10 +102,14 @@ def parse(text):
                                precondition=values.get('Условия',''),role=values.get('Роль',''),
                                smoke=values.get('Смоук')=='да',cells=cells))
         else:
-            require('Описание' in values,f'{key} — укажите описание.')
+            require('Описание' in values or 'Фактический результат' in values,f'{key} — укажите описание или фактический результат.')
             devices=[v.strip() for v in values['Платформы'].split(',')] if 'Платформы' in values else []
             require(all(re.fullmatch(KEY,v) for v in devices),f'{key} — нужны коды платформ через запятую.')
-            issues.append(dict(id=key,title=name,summary=values['Описание'],criterion=values.get('Проверка'),
+            issues.append(dict(id=key,title=name,summary=values.get('Описание') or values['Фактический результат'],
+                               criterion=values.get('Проверка'),environment=values.get('Окружение',''),
+                               steps=values.get('Шаги',''),expected=values.get('Ожидаемый результат',''),
+                               actual=values.get('Фактический результат',''),media=media.parse(values.get('Медиа','')),
+                               reproduced=values.get('Воспроизведение',''),
                                severity=values.get('Важность',''),priority=values.get('Приоритет',''),
                                platforms=devices,technical=kind=='Техническое',incidental=kind=='Попутно'))
     require(checks,'Добавьте хотя бы одну проверку.')
@@ -130,6 +137,76 @@ def extract(raw, expected=None):
 
 def read(path):
     return parse(decode(path.read_bytes()))
+
+
+def issue_details(data,issue):
+    """Read old QA Kit multiline descriptions without rewriting any existing revision."""
+    check=next((c for c in data['checks'] if c['id']==issue['criterion']),{})
+    platforms=', '.join(PLATFORMS.get(p,p) for p in issue['platforms'])
+    env=issue['environment'] or platforms
+    if data['branch'] and data['branch'] not in env:
+        env+='\nВетка · '+data['branch']
+    parts={k:[] for k in ('note','steps','expected','actual','reproduced','retests')}
+    section='note'
+    variant=''
+    labels={'Ожидалось':'expected','Факт':'actual','Проверено':'reproduced','Ретест':'retests'}
+    text=issue['summary'] if issue['summary']!=issue['actual'] else ''
+    if issue['actual'] and '\nРетест · ' in issue['actual']:
+        actual,*retests=issue['actual'].split('\nРетест · ')
+        issue={**issue,'actual':actual}
+        parts['retests'].extend(retests)
+    for line in text.splitlines():
+        marker,sep,value=line.partition(' · ')
+        if line in ('Веб','Приложение') and '\n1. ' in text:
+            variant=line
+            continue
+        if sep and marker in labels:
+            section=labels[marker]
+            line=value if section=='retests' or not variant else variant+' · '+value
+        elif re.match(r'^\d+[.)]\s+',line):
+            section='steps'
+            if variant and line.startswith('1. '):
+                parts['steps'].append(variant)
+        parts[section].append(line)
+    view={k:'\n'.join(v) for k,v in parts.items()}
+    for key in ('steps','expected','actual','reproduced'):
+        if issue[key]:
+            view[key]=issue[key]
+    view['steps']=view['steps'] or check.get('actions','')
+    view['expected']=view['expected'] or check.get('expected','')
+    if not view['actual']:
+        view['actual']=view.pop('note','')
+    return dict(**view,environment=env.strip(),media=issue['media'])
+
+
+def presentation(text,*,draft=False):
+    if draft:
+        # Validate with temporary IDs, render the original identity block unchanged.
+        from .inbox import document
+        data=parse(decode(document(text,'1','v0.0')))
+    else:
+        data=parse(text)
+    chunks=[]
+    current=[]
+    issue=False
+    def flush():
+        if current and not issue:
+            chunks.append(dict(markdown='\n'.join(current)))
+    by_id={i['id']:i for i in data['issues']}
+    for line in text.splitlines():
+        section=PART.fullmatch(line)
+        if section:
+            flush()
+            current=[]
+            issue=section[1]!='Проверка'
+            if issue:
+                i=by_id[section[2]]
+                chunks.append(dict(kind=section[1],code=i['id'],title=i['title'],severity=i['severity'],
+                                   priority=i['priority'],criterion=i['criterion'],**issue_details(data,i)))
+        if not issue:
+            current.append(line)
+    flush()
+    return chunks
 
 
 def visible_text(text,hidden):

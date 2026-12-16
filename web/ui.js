@@ -94,6 +94,7 @@ dlg.onclose=()=>{
   staged=null
 };
 function login(){
+  stopLive();
   clearTimeout(refreshTimer);
   dlg.close(); dismissMenu();
   app.innerHTML=`<div class="sign"><form class="box stack" id="login">${brand}<h2>Вход в сервис</h2>
@@ -141,6 +142,11 @@ async function viewer(){
     <div class="reading-area"><article class="md-preview">Загрузка…</article></div>
     </div>`;
   const article=$('.md-preview');
+  if(r.format==='md'){
+    const view=await api('report-view/'+r.id);
+    if(article.isConnected)article.innerHTML=reportView(view);
+    return
+  }
   const doc=await fetchMarkdown('/api'+link(r)+'.md');
   if(article.isConnected)article.innerHTML=renderMarkdown(doc.text)
 }
@@ -178,6 +184,7 @@ function memberRow(p, pending=false){
     <div class="row">${avatar(p.name)}<div class="account">
       <b>${esc(p.name)}</b>${!pending&&p.id===me.id?' <span class="muted">(вы)</span>':''}
       <p class="muted">@${esc(p.login)}</p>
+      ${!pending&&p.active&&p.role!=='viewer'?employeeLink(p):''}
       ${note?`<p class="note">${note}</p>`:''}
     </div></div>
     <span class="role">${names[p.role]}</span>
@@ -304,7 +311,7 @@ async function inboxPage(nav,id){
           <div id="inbox-info" class="stack"></div>${msg}<button class="btn primary">Привязать отчёт</button>
         </form>`:`<p class="info">Нет подходящих задач. Обновите состав релиза в Planfix и вернитесь к отчёту.</p>`}
       </aside>
-      <article class="box md-preview">${renderMarkdown(data.text)}</article>
+      <article class="box md-preview">${data.view?reportView(data.view):renderMarkdown(data.text)}</article>
     </div>`);
   if(!options)return;
   const release=$('#inbox-release'),task=$('#inbox-task'),form=$('#inbox-review'),submit=$('button',form);
@@ -351,6 +358,8 @@ async function act(b){
   if(type.startsWith('qa-'))return boardAction(b);
   if(type==='close')dlg.close();
   if(type==='profile')openMenu(b);
+  if(type==='planfix-copy')return copyIssue(b);
+  if(type==='employee')return employeeDialog(people.find(p=>p.id===Number(b.dataset.uid)));
   if(type==='history')historyPanel(byTask(b.dataset.task));
   if(type==='upload')showUpload();
   if(type==='codex-key')codexDialog();
@@ -425,7 +434,12 @@ document.addEventListener('submit',async e=>{
   submit.disabled=true;
   try{
     if(f.id==='login')await api('login',values);
-    if(f.id==='prefs')await api('profile',{name:values.name,pinned:Number(values.pinned)||null,compact:!!values.compact});
+    if(f.id==='prefs')await api('profile',{name:values.name,pinned:Number(values.pinned)||null,compact:!!values.compact,
+      ...(session.autoFollow?.employee?{employee:session.autoFollow.employee,autoSubscribe:!!values.autoSubscribe}:{})});
+    if(f.id==='employee-link'){
+      const employee=values.employee==='custom'?'user:'+values.number.trim().replace(/^user:/,''):values.employee||null;
+      await api('planfix/accounts',{id:Number(f.dataset.uid),previous:f.dataset.previous||null,employee})
+    }
     if(f.id==='release-sync')return await boardSubmit(f,values);
     if(f.id==='join'){
       if(values.password!==values.confirm)throw Error('Пароли не совпадают.');
@@ -456,10 +470,11 @@ async function route(){
   const nav=++navigation;clearTimeout(refreshTimer);clearTimeout(bookTimer);clearTimeout(bookSyncTimer);
   dismissMenu();dlg.close();
   try{
-    if(location.hash.startsWith('#join='))return join();
+    if(location.hash.startsWith('#join=')){stopLive();return join()}
     const account=await api('me');
     if(nav!==navigation)return;
     session=account;me=session.user;
+    startLive();
     if(location.pathname==='/'){
       if(location.hash==='#taskbook')return await taskbookPage(nav);
       const qualityRoute=location.hash.match(/^#(quality|changes)\/([1-9]\d{0,9})(?:\?([^#]*))?$/);

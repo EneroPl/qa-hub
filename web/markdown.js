@@ -203,3 +203,71 @@ async function regressionDialog(release,results){
   try{await fetchDoc(kind)}
   catch(e){if(alive())body.innerHTML=`<p class="error">${esc(e.message)}</p>`}
 }
+
+function issueBody(issue,action=''){
+  const field=(label,value,tone='')=>`<section class="issue-field ${tone}"><h4>${label}</h4>
+    ${value?`<div>${esc(value)}</div>`:'<span class="muted">Не указано</span>'}</section>`;
+  const media=(issue.media||[]).map(m=>{
+    const url=esc(m.url),label=esc(m.label);
+    return `<figure>${m.mime.startsWith('video/')?
+      `<video controls playsinline preload="none" aria-label="${label}" src="${url}"></video>`:
+      `<a href="${url}" target="_blank" rel="noopener"><img loading="lazy" src="${url}" alt="${label}"></a>`}
+      <figcaption><span>${label}</span><a class="small-btn" aria-label="Скачать · ${label}" href="${url}" download>${icon('download')}</a></figcaption></figure>`
+  }).join('');
+  return `<div class="issue-body">
+    <button class="btn copy-issue" type="button" data-act="planfix-copy">${icon('link')}Скопировать в Planfix</button>
+    ${issue.note?'<p class="issue-note">'+esc(issue.note)+'</p>':''}
+    ${field('Окружение',issue.environment)}
+    ${issue.steps?`<details class="reproduce"><summary>Шаги воспроизведения</summary><div>${esc(issue.steps)}</div></details>`:''}
+    <div class="issue-results">${field('Ожидаемый результат',issue.expected,'expected')}
+    ${field('Фактический результат',issue.actual||issue.summary,'actual')}</div>
+    ${issue.reproduced?field('Воспроизведение',issue.reproduced):''}
+    ${issue.retests?field('Ретесты',issue.retests,'retests'):''}
+    <section class="issue-assets"><h4>Медиа</h4>${media?'<div>'+media+'</div>':'<span class="muted">Нет вложений</span>'}</section>
+    ${action?'<div class="issue-actions">'+action+'</div>':''}</div>`
+}
+
+function reportView(chunks){
+  return chunks.map(i=>i.markdown!==undefined?renderMarkdown(i.markdown):
+    `<details class="issue-row" open><summary>${icon('bug')}<span>
+      <small>${esc([i.kind,i.code,i.priority,i.severity,i.criterion&&'Проверка '+i.criterion].filter(Boolean).join(' · '))}</small>
+      <strong>${esc(i.title)}</strong></span>${arrow}</summary>${issueBody(i)}</details>`).join('')
+}
+
+async function copyIssue(b){
+  const row=b.closest('.issue-row'),body=b.closest('.issue-body');
+  const title=$('summary strong',row).textContent.replace(/\s*\((?:фронт|бек|бэк)\)/gi,'').trim();
+  const plain=[title],html=['<p><b>'+esc(title)+'</b></p>'];
+  for(const section of body.querySelectorAll('.issue-field:not(.retests),.reproduce,.issue-assets')){
+    const heading=$('h4,summary',section).textContent;
+    const assets=[...section.querySelectorAll('figcaption')];
+    if(assets.length){
+      plain.push(heading+'\n'+assets.map(a=>a.textContent+' — '+$('a',a).href).join('\n'));
+      html.push('<p><b>'+esc(heading)+'</b><br>'+assets.map(a=>'<a href="'+esc($('a',a).href)+'">'+esc(a.textContent)+'</a>').join('<br>')+'</p>');
+      continue
+    }
+    let text=$('div',section)?.textContent;
+    if(!text)continue;
+    if(section.classList.contains('reproduce')&&!/^\d+[.)]/m.test(text)){
+      text=text.split('\n').map((s,i)=>(i+1)+'. '+s).join('\n')
+    }
+    plain.push(heading+'\n'+text);
+    html.push('<p><b>'+esc(heading)+'</b><br>'+esc(text).replace(/\n/g,'<br>')+'</p>')
+  }
+  const text=plain.join('\n\n');
+  try{
+    if(navigator.clipboard?.write&&window.ClipboardItem){
+      await navigator.clipboard.write([new ClipboardItem({
+        'text/plain':new Blob([text],{type:'text/plain'}),
+        'text/html':new Blob(['<div style="color:#000">'+html.join('')+'</div>'],{type:'text/html'})
+      })])
+    }else await navigator.clipboard.writeText(text);
+    toast('Скопировано для Planfix'+(body.querySelector('figure')?' · медиа по ссылкам QA Hub':''))
+  }catch{
+    modal('Скопировать в Planfix','<p>Выделенный текст можно скопировать вручную.</p><textarea readonly rows="12" aria-label="Текст бага"></textarea>');
+    const field=$('textarea',dlg);field.value=text;field.select()
+  }
+}
+document.addEventListener('toggle',e=>{
+  if(e.target.matches?.('details.issue-row:not([open])'))for(const v of e.target.querySelectorAll('video'))v.pause()
+},true);

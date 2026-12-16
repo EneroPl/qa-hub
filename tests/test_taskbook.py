@@ -271,3 +271,97 @@ class TaskbookTests(unittest.TestCase):
         self.user.request(SUB,{**ON,'task':'999'},404)
         self.user.request(READ,dict(id=key,read='yes'),400)
         self.user.request(BOOK,None,400,{'QUERY_STRING':'show=unknown'})
+
+    def test_automatic_assignment_scope_transfers_and_opt_out(self):
+        from app import follows,live
+        accounts='/api/planfix/accounts'
+        prefs='/api/profile'
+        one,two='user:55','user:66'
+        self.user.request('/api/password',dict(password='qa-test-only'))
+        creds=dict(login='qa2',password='qa-test-only')
+        self.user.request('/api/users',dict(**creds,name='QA Tester',role='tester'))
+        other=Browser(self)
+        uid=other.request('/api/login',creds)['id']
+        other.request(accounts,None,403)
+        other.request(accounts,dict(id=uid,employee=one),403)
+        self.user.request(accounts,dict(id=1,employee='contact:55'),400)
+        self.user.request(accounts,dict(id=1,employee=one))
+        self.user.request(accounts,dict(id=uid,employee=one),409)
+        self.user.request(accounts,dict(id=uid,employee=two))
+        self.user.request(prefs,dict(name='Admin',autoSubscribe=True,employee=two),409)
+        self.test.update(status='В ретест',children=[dict(id=700,name='Bug: mail',status='В работе',done=False)])
+        self.task['subtasks'].append(self.test)
+        self.task['assignments']={'601':dict(id=one,name='First'),'600':dict(id=two,name='Second'),
+                                  '700':dict(id=two,name='Second')}
+        self.sync()
+        self.assertFalse(self.user.request(BOOK)['tasks'])
+        self.assertEqual(self.user.request(accounts),[dict(id=one,name='First')])
+        self.assertNotIn(one,json.dumps(other.request('/api/board/800/901')))
+        self.user.request(prefs,dict(name='Admin',autoSubscribe=True,employee=one))
+        other.request(prefs,dict(name='Tester',autoSubscribe=True,employee=two))
+        self.assertTrue(self.user.request(BOOK)['tasks'][0]['automatic'])
+        self.assertEqual(len(self.notices()),1)
+        self.assertFalse(other.request(BOOK)['tasks'])
+        with storage.database() as db:
+            self.assertEqual(live.state(db,1)['keys'],['800/901'])
+            self.assertFalse(live.state(db,uid)['keys'])
+        self.sync()
+        self.task['assignments'].pop('601')
+        self.sync()
+        self.assertEqual(len(self.notices()),1)
+        self.task['assignments']['601']=dict(id=two,name='Second')
+        self.sync()
+        self.assertFalse(self.user.request(BOOK)['tasks'])
+        self.assertEqual(len(self.notices(user=other)),1)
+        other.request(SUB,dict(ON,subscribe=False))
+        self.sync()
+        self.assertFalse(other.request(BOOK)['tasks'])
+        other.request(SUB,ON)
+        self.task['assignments']['601']=dict(id=one,name='First')
+        self.sync()
+        other.request(prefs,dict(name='Tester',autoSubscribe=False,employee=two))
+        self.assertFalse(other.request(BOOK)['tasks'][0]['automatic'])
+        self.user.request(prefs,dict(name='Admin',autoSubscribe=False,employee=one))
+        self.assertFalse(self.user.request(BOOK)['tasks'])
+        self.user.request(prefs,dict(name='Admin',autoSubscribe=True,employee=one))
+        self.assertEqual(len(self.notices()),1)
+        self.user.request(accounts,dict(id=1,employee=None,previous=one))
+        self.assertFalse(self.user.request(BOOK)['tasks'])
+        self.assertFalse(self.user.request('/api/me')['autoFollow']['enabled'])
+        self.sync('Архив')
+        self.assertFalse(other.request(BOOK)['tasks'])
+
+    def test_minute_job_uses_committed_snapshot_only(self):
+        from app import follows
+        self.user.request('/api/planfix/accounts',dict(id=1,employee='user:55'))
+        self.user.request('/api/profile',dict(name='QA',autoSubscribe=True,employee='user:55'))
+        self.task['subtasks'].append(self.test)
+        self.task['assignments']={'601':dict(id='user:55',name='Someone')}
+        def save():
+            with storage.database() as db:
+                db.execute('UPDATE releases SET items=? WHERE id=800',(json.dumps(self.members),))
+        save()
+        with patch.object(planfix,'fetch',side_effect=AssertionError('Unexpected HTTP')), \
+             patch.object(follows.time,'time',side_effect=None,return_value=120) as now:
+            follows.tick()
+            self.assertTrue(self.user.request(BOOK)['tasks'][0]['automatic'])
+            self.task['assignments']['601']=None
+            save()
+            now.return_value=179
+            follows.tick()
+            self.assertEqual(len(self.user.request(BOOK)['tasks']),1)
+            now.return_value=180
+            follows.tick()
+            self.assertFalse(self.user.request(BOOK)['tasks'])
+
+    def test_assignment_mapping_is_strict_and_private(self):
+        person=dict(id='user:55',name='QA')
+        for group in (dict(users=[person,person]),dict(users=[person],groups=[1]),
+                      dict(users=[person],contacts=[1]),dict(users=['contact:1']),dict()):
+            self.assertIsNone(planfix.assignee(group))
+        child=dict(id=601,parent=dict(id=901),name='ТЕСТ',status={'name':'В работе'},
+                   assignees=dict(users=[person],groups=[]))
+        with patch.object(planfix,'fetch',side_effect=[[child],[],[]]):
+            row=planfix.task_details('901',dict(name='Task',status='В работе'))
+        self.assertEqual(row['assignments'],{'601':person})
+        self.assertNotIn('user:',str(row['subtasks']))
