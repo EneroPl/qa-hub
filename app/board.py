@@ -4,13 +4,13 @@ import re
 from functools import lru_cache
 
 from .mdreports import safe
-from . import mdreports, regression
-from .planfix import BUG, task_checks, walk
+from . import mdreports, regression, quality
+from .planfix import BUG, task_checks, walk, scheduled
 from .storage import catalog, location, Problem
 
 
 def releases(db):
-    rows = [dict(row) for row in db.execute('SELECT id,tag,status,synced,error FROM releases')]
+    rows = [dict(row,automatic=scheduled(row['status'])) for row in db.execute('SELECT id,tag,status,synced,error FROM releases')]
     return sorted(rows, key=lambda r: tuple(map(int, re.findall(r'[0-9]+',r['tag'])[:3])), reverse=True)
 
 
@@ -74,6 +74,8 @@ def review_issue(db,user,args):
         db.execute('INSERT INTO dismissed_issues VALUES(?,?,?,unixepoch())',(report,index,user['id']))
     else:
         db.execute('DELETE FROM dismissed_issues WHERE report=? AND item=?',(report,index))
+        row=db.execute('SELECT tag,items FROM releases WHERE id=?',(rid,)).fetchone()
+        quality.reconcile(db,rid,row['tag'],json.loads(row['items']),tid)
     return dict(ok=True)
 
 
@@ -153,12 +155,26 @@ def build(db, rid, only=None):
         for row in db.execute('SELECT items FROM releases WHERE id<>?',(rid,)):
             collect_statuses(json.loads(row['items']), task_statuses, bug_statuses)
     records = {g['task']:g for g in catalog(db,only)}
+    links=quality.links(db,rid)
     tasks = []
     for task, source in members.items():
         if only and only!=task:
             continue
         group = records.get(task)
         report = regression.report_for(group['history'],task,r['tag']) if group else None
+        summary=planfix_summary(source, bool(only))
+        linked={}
+        for bug in summary['planfixIssues']:
+            refs=links.get((task,bug['key']))
+            if refs:
+                bug['reports']=refs
+                if report:
+                    linked.update({ref['item']:bug['key'] for ref in refs if ref['id']==report['id']})
+        if only:
+            for node in walk(summary['checklist']):
+                refs=links.get((task,node['key']))
+                if refs:
+                    node['reports']=refs
         issues, checks, removed = [], [], []
         if report:
             sha = db.execute('SELECT sha FROM reports WHERE id=?',(report['id'],)).fetchone()[0]
@@ -167,19 +183,28 @@ def build(db, rid, only=None):
                 bugs, checks = details(path)
                 hidden=set(report.get('dismissed',[]))
                 for bug in bugs:
+                    if int(bug['key']) in linked:
+                        continue
                     target=removed if int(bug['key']) in hidden else issues
                     target.append({**bug,'key':str(report['id'])+'-'+bug['key']})
             else:
                 report = None
         item = dict(id=task, name=source['name'], status=source['status'], updated=source['updated'],
                     report=report, issues=issues, otherReport=bool(group and not report),
-                    **planfix_summary(source, bool(only)))
+                    **summary)
+        if report and linked:
+            item['linkedIssues']=linked
+            item['report']={**report,'bugs':len(issues),'linked':len(linked)}
         if only:
             item['checks'] = checks
             if removed:
                 item['removedIssues']=removed
         tasks.append(item)
     result = dict(tasks=tasks,synced=r['synced'],error=r['error'],tag=r['tag'],status=r['status'],id=rid)
+    result['automatic']=scheduled(r['status'])
+    monitor=db.execute('SELECT seq,observed,last_auto FROM monitoring WHERE rid=?',(rid,)).fetchone()
+    if monitor:
+        result['monitor']=dict(monitor)
     reused=[source['emptyListsAsOf'] for tid,source in members.items()
             if (not only or tid==only) and source.get('emptyListsAsOf')]
     if reused:

@@ -1,6 +1,7 @@
 """Read-only, server-side membership snapshots. Never store or forward the raw response."""
 import http.client
 import json
+import logging
 import os
 import re
 import socket
@@ -10,6 +11,7 @@ import time
 from contextlib import contextmanager
 from html.parser import HTMLParser
 
+from . import storage
 from .storage import database, Problem
 
 FIELD = 153044
@@ -52,6 +54,16 @@ _job = {}
 _lock = threading.Lock()
 _last = 0.0
 _batch = threading.local()
+INTERVAL = 300
+FULL_INTERVAL = 3600
+log = logging.getLogger('ygqa')
+
+
+def scheduled(status):
+    # "Выполненная" and "Тестирование" can still be followed by a retest.
+    return status.strip().casefold().replace('ё','е') not in {
+        'завершен','завершена','завершенное','завершено','завершенная','завершенный',
+        'завершены','completed','finished'}
 
 
 def enabled():
@@ -125,7 +137,7 @@ def connection(host, *, direct_fallback=True):
 
 @contextmanager
 def connection_batch():
-    """Share one verified connection only inside a single manual update."""
+    """Share one verified connection only inside a single update."""
     _batch.active = True
     try:
         yield
@@ -197,6 +209,10 @@ def read_once(rid,release,offset,children,last_attempt):
                 params.update(fields='id,name,parent,isDone')
             conn.request('POST', path, body=json.dumps(params), headers=headers)
         response = conn.getresponse()
+        remaining=response.getheader('X-RateLimit-Remaining')
+        if isinstance(remaining,str) and remaining.isdecimal() and len(remaining)<10:
+            if getattr(_batch,'automatic',False) and int(remaining)<=250:
+                raise Problem('Автообновление приостановлено. Остаток квоты Planfix зарезервирован для ручной сверки.',429)
         if response.status in (401, 403, 405):
             raise Problem('Planfix отклонил доступ. Проверьте токен и права чтения задач.', 502)
         if response.status == 429:
@@ -382,10 +398,11 @@ def _update(**values):
 
 
 @connection_batch()
-def snapshot(rid, task=None, fast=False):
+def snapshot(rid, task=None, fast=False, *, automatic=False):
+    from .quality import observe
     if task:
         with database() as db:
-            row = db.execute('SELECT items FROM releases WHERE id=?',(rid,)).fetchone()
+            row = db.execute('SELECT * FROM releases WHERE id=?',(rid,)).fetchone()
         items = json.loads(row['items']) if row else {}
         if task not in items:
             raise Problem('Задачи нет в этом релизе.',404)
@@ -395,13 +412,16 @@ def snapshot(rid, task=None, fast=False):
                        (json.dumps(items,ensure_ascii=False),rid,row['items']))
             if not db.execute('SELECT changes()').fetchone()[0]:
                 raise Problem('Состав релиза изменился. Обновите страницу.',409)
+            observe(db,rid,row)
         _update(done=1,total=1)
         return
 
     tag, status, tasks = fetch(rid, release=True)
+    if not scheduled(status):
+        fast=False
     items = {}
     with database() as db:
-        row=db.execute('SELECT tag,items FROM releases WHERE id=?',(rid,)).fetchone()
+        row=db.execute('SELECT * FROM releases WHERE id=?',(rid,)).fetchone()
     previous=json.loads(row['items']) if row and row['tag']==tag else {}
     _update(total=len(tasks),tag=tag,fast=fast)
     headers=task_headers(tasks)
@@ -411,15 +431,18 @@ def snapshot(rid, task=None, fast=False):
         _update(done=len(items))
     # Publish all fields in a single transaction. Never lose a working snapshot on failure.
     with database() as db:
-        row = db.execute('SELECT items FROM releases WHERE id=?',(rid,)).fetchone()
-        if row:
-            previous = json.loads(row['items'])
+        db.execute('BEGIN IMMEDIATE')
+        latest=db.execute('SELECT * FROM releases WHERE id=?',(rid,)).fetchone()
+        if (latest is None)!=(row is None) or (row and latest['items']!=row['items']):
+            raise Problem('Данные релиза уже обновились. Повторите запрос.',409)
+        if row and row['tag']==tag:
             for key, current in items.items():
                 track_return(previous.get(key,{}), current)
         db.execute("""INSERT INTO releases(id,tag,status,items,synced) VALUES(?,?,?,?,?)
             ON CONFLICT(id) DO UPDATE SET tag=excluded.tag,status=excluded.status,
             items=excluded.items,synced=excluded.synced,error=''""",
             (rid, tag, status, json.dumps(items,ensure_ascii=False), int(time.time())))
+        observe(db,rid,row,full=not fast,automatic=automatic)
 
 
 @connection_batch()
@@ -445,12 +468,24 @@ def load_descriptions(rid):
             raise Problem('Данные изменились. Снова откройте план.',409)
 
 
-def _run(ids, task, descriptions=False,fast=False):
+def _run(ids, task, descriptions=False,fast=False,automatic=False,lease=None):
+    _batch.automatic=automatic
     try:
         for rid in ids:
             _update(release=rid,done=0,total=1 if task else 0,tag='',error='',requests=0,reused=0,batched=0)
             try:
-                if descriptions:
+                if automatic:
+                    now=int(time.time())
+                    with database() as db:
+                        db.execute('BEGIN IMMEDIATE')
+                        source=db.execute('''SELECT status,auto_started,full_sync FROM releases
+                            JOIN monitoring ON rid=id WHERE id=?''',(rid,)).fetchone()
+                        if not source or not scheduled(source['status']) or source['auto_started']>now-INTERVAL:
+                            continue
+                        db.execute('UPDATE monitoring SET auto_started=? WHERE rid=?',(now,rid))
+                    fast=bool(source['full_sync'] and now-source['full_sync']<FULL_INTERVAL)
+                    snapshot(rid,fast=fast,automatic=True)
+                elif descriptions:
                     load_descriptions(rid)
                 else:
                     snapshot(rid,task,fast)
@@ -461,21 +496,42 @@ def _run(ids, task, descriptions=False,fast=False):
                     with database() as db:
                         db.execute('UPDATE releases SET error=? WHERE id=?',(error,rid))
     finally:
+        _batch.automatic=False
+        if lease:
+            lease.close()
         with _lock:
             now=time.time_ns()//1000000
             _job.update(running=False,elapsedMs=now-_job.get('started',now))
 
 
-def _begin(ids, task=None, descriptions=False,fast=False):
+def _begin(ids, task=None, descriptions=False,fast=False,automatic=False):
     if not enabled():
         raise Problem('Токен Planfix не настроен на сервере.',503)
     with _lock:
         if _job.get('running'):
             raise Problem('Дождитесь завершения текущего обновления.',429)
-        _job.update(running=True,release=ids[0],task=task,done=0,total=0,fast=fast,
+        # Both production slots can be alive during a rollout. Keep one Planfix
+        # reader across processes, without holding a SQLite lock during HTTP.
+        lease=None
+        if os.name=='posix':
+            import fcntl
+            lease=(storage.DATA/'planfix.lock').open('a')
+            try:
+                fcntl.flock(lease,fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                lease.close()
+                raise Problem('Уже идёт обновление Planfix.',429) from None
+        _job.update(running=True,release=ids[0],task=task,done=0,total=0,fast=fast,automatic=automatic,
                     requests=0,reused=0,batched=0,elapsedMs=0,
                     tag='',error='',started=time.time_ns()//1000000)
-        threading.Thread(target=_run,args=(ids,task,descriptions,fast),name='planfix-read',daemon=True).start()
+        try:
+            threading.Thread(target=_run,args=(ids,task,descriptions,fast,automatic,lease),
+                             name='planfix-read',daemon=True).start()
+        except Exception:
+            if lease:
+                lease.close()
+            _job['running']=False
+            raise
         return _job.copy()
 
 
@@ -500,7 +556,7 @@ def configured():
 
 
 def start():
-    """Import explicitly configured releases once. Subsequent refreshes require a button press."""
+    """Import explicitly configured releases once."""
     if not enabled():
         return
     with database() as db:
@@ -508,3 +564,33 @@ def start():
     missing = [i for i in configured() if i not in known]
     if missing:
         _begin(missing)
+
+
+def tick():
+    if not enabled() or progress().get('running'):
+        return
+    with database() as db:
+        rows=db.execute('''SELECT id,status FROM releases JOIN monitoring ON rid=id
+                           WHERE auto_started<=? ORDER BY auto_started,id DESC''',
+                        (int(time.time())-INTERVAL,)).fetchall()
+    for row in rows:
+        if scheduled(row['status']):
+            return _begin([row['id']],automatic=True)
+
+
+def start_scheduler():
+    if not enabled():
+        return
+    def loop():
+        # Let the initial health check and slot switch finish first.
+        time.sleep(12)
+        while True:
+            try:
+                tick()
+            except Problem as exc:
+                if exc.status!=429:
+                    log.warning('Planfix schedule: %s',exc)
+            except Exception:
+                log.exception('Planfix scheduling failed')
+            time.sleep(5)
+    threading.Thread(target=loop,name='planfix-schedule',daemon=True).start()

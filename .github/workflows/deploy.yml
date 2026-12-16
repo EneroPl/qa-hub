@@ -26,6 +26,7 @@ jobs:
           python3 -m py_compile deploy/rollout.py deploy/pages.py serve.py
           node --check web/ui.js
           node --check web/board.js
+          node --check web/quality.js
           node --check web/markdown.js
           sh -n deploy/trigger.sh
 

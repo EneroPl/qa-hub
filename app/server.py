@@ -16,7 +16,7 @@ from wsgiref.util import FileWrapper
 from .storage import (ROOT, TEMP, ROLES, database, public_user, matches, password, plan,
                       latest, publish, cleanup, catalog, location, Problem)
 from .mdreports import TASK
-from . import board, planfix, mdreports as md, regression, storage, compact, inbox
+from . import board, planfix, mdreports as md, regression, storage, compact, inbox, quality
 
 WEB = ROOT / 'web'
 PORT = int(os.getenv('QA_PORT', '8180'))
@@ -27,7 +27,8 @@ PLANFIX = os.getenv('QA_PLANFIX_ORIGIN', '').rstrip('/')
 LINK_BASE = os.getenv('QA_LINK_BASE', '').rstrip('/') if EXTERNAL else ''
 REVISION = os.getenv('QA_REVISION', 'local')
 AUTH_COOKIE = '__Host-ygqa' if EXTERNAL else 'ygqa'
-PUBLIC = {'/ui.js', '/ui.css', '/brand.svg', '/board.js','/board.css','/markdown.js','/markdown.css'}
+PUBLIC = {'/ui.js', '/ui.css', '/brand.svg', '/board.js','/board.css','/markdown.js','/markdown.css',
+          '/quality.js','/quality.css'}
 MARKDOWN = 'text/markdown; charset=utf-8'
 PLAIN = 'text/plain; charset=utf-8'
 attempts = deque()
@@ -590,8 +591,21 @@ class Request:
                                              sources=planfix.configured() if user['role']=='admin' else []))
                 if path == '/api/sync':
                     return self.respond(planfix.progress())
+                m=re.fullmatch(r'/api/quality/([1-9][0-9]{0,9})/state',path)
+                if m:
+                    state=db.execute('''SELECT seq,error FROM releases JOIN monitoring ON rid=id
+                                        WHERE rid=?''',(int(m[1]),)).fetchone()
+                    if not state:
+                        raise Problem('Нет данных релиза.',404)
+                    return self.respond(dict(state))
+                m=re.fullmatch(r'/api/quality/([1-9][0-9]{0,9})(?:/([1-9][0-9]{0,17}))?',path)
+                if m:
+                    args=parse_qs(env.get('QUERY_STRING',''))
+                    return self.respond(quality.report(db,int(m[1]),int(m[2]) if m[2] else None,
+                                        args.get('period',['all'])[0],args.get('kind',['all'])[0]))
                 m = re.fullmatch(r'/api/board/([1-9][0-9]{0,9})(?:/([1-9][0-9]{0,9}))?',path)
                 if m:
+                    db.execute('BEGIN')
                     return self.respond(board.build(db,int(m[1]),m[2]))
                 if path == '/api/reports':
                     return self.respond(catalog(db))

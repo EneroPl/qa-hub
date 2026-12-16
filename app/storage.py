@@ -122,6 +122,8 @@ def init():
           uid INTEGER PRIMARY KEY REFERENCES users(id), pinned INTEGER REFERENCES releases(id),
           compact INTEGER NOT NULL);
         """)
+        from . import quality
+        quality.init(db)
         cleanup(db)
     for f in TEMP.glob("*.part"):
         if f.stat().st_mtime < time.time()-3600:
@@ -234,6 +236,8 @@ def publish(db, src, info, uid, revision=1):
       json.dumps(info, ensure_ascii=False), uid, int(time.time()))).lastrowid
     if revision>1:
         carry_dismissals(db,info,revision,ident,dest)
+    from . import quality
+    quality.published(db,info['task'],info['release'])
     return ident
 
 

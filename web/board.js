@@ -29,8 +29,9 @@ function planfixSettings(){
   const failed=items.some(i=>i.error)||session.sync?.error;
   return `<section class="box stack planfix">
     <div class="between wrapline"><h2>Planfix</h2><span class="pill ${!session.connected?'':failed?'fix':'ok'}">${!session.connected?'Не настроен':failed?'Ошибка обновления':items.length?'Подключён':'Настроен'}</span></div>
-    <p>${session.connected?'Только чтение. Состав и статусы обновляются вручную на доске. Все участники видят задачи подключённых релизов.':'Для синхронизации администратор сервера должен настроить домен и токен Planfix. Сохранённые данные доступны на доске.'}</p>
-    ${items.map(r=>`<div><div class="between wrapline"><a href="#releases/${r.id}">${esc(r.tag)} · №${r.id}</a><span class="muted">${when(r.synced)}</span></div>${r.error?`<p class="error">${esc(r.error)}</p>`:''}</div>`).join('')}
+    <p>${session.connected?'Только чтение. Все релизы, кроме завершённых, обновляются каждые 5 минут. Полная сверка проводится раз в час и вручную на доске.':'Для синхронизации администратор сервера должен настроить домен и токен Planfix. Сохранённые данные доступны на доске.'}</p>
+    ${items.map(r=>`<div><div class="between wrapline"><a href="#releases/${r.id}">${esc(r.tag)} · №${r.id}</a><span class="muted">${when(r.synced)}</span></div>
+      <div class="row wrapline muted">${esc(r.status)} ${scheduleLabel(r)}</div>${r.error?`<p class="error">${esc(r.error)}</p>`:''}</div>`).join('')}
     ${missingSources()}
     ${admin?button('qa-connect','Подключить релиз','add'):''}
     ${session.planfix?pfButton(items[0]?.id,'Открыть последний релиз в Planfix'):''}
@@ -47,7 +48,7 @@ async function releasePage(nav){
       ${sync.error?`<p class="error">${esc(sync.error)}</p>`:''}
       ${missingSources()}
       <p class="muted">${session.connected?(sync.running?'Доска появится после загрузки.':me.role==='admin'?'Можно также добавить релиз по номеру карточки.':'Состав релизов загружает администратор.'):'Подключение Planfix доступно в настройках сервера.'}</p>
-      ${session.connected&&me.role==='admin'?button('qa-connect','Подключить релиз','add','btn primary'):'<a href="#reports">К отчётам</a>'}</div>`);
+      ${session.connected&&me.role==='admin'?button('qa-connect','Подключить релиз','add','btn primary'):'<a href="#settings">Настройки</a>'}</div>`);
     watchRefresh(session.sync);return
   }
   const data=await api('board/'+rid+(task?'/'+task:''));
@@ -60,6 +61,7 @@ async function releasePage(nav){
   }
   document.title=(task?'№'+task+' · ':'')+board.tag+' · Yourgood QA';
   if(task)taskPage(board.tasks[0]);else drawBoard();
+  if(!task&&board.monitor)watchSnapshot(nav,board.id,board.monitor.seq,board.error);
   watchRefresh(session.sync)
 }
 const readinessLabels={untested:'Не тестировалась',pending:'Нет выполненных',partial:'Частично выполнена',reopened:'Возвращена в работу',ready:'Готова',unknown:'Нет данных'};
@@ -103,7 +105,7 @@ function drawBoard(){
           <span class="pill source-state">${esc(r.status)}</span>
           ${canSync&&me.role==='admin'?button('qa-connect','Подключить релиз','add','small-btn'):''}
         </div>
-        <div class="source-line">${pfButton(r.id,'Planfix №'+r.id)}<span>${r.emptyListsAsOf?'Статусы':'Обновлено'} ${when(r.synced)}</span></div>
+        <div class="source-line">${pfButton(r.id,'Planfix №'+r.id)}<span>${r.emptyListsAsOf?'Статусы':'Обновлено'} ${when(r.synced)}</span>${scheduleLabel(r)}</div>
         <div class="sync-actions">${canSync?button('qa-sync','Обновить из Planfix','sync'):''}${editable()?button('upload','Загрузить отчёт','upload'):''}${button('qa-plan','Создать Регресс','test','btn primary')}</div>
       </div>
       <div class="sync-progress" role="status" hidden></div>
@@ -122,9 +124,12 @@ function drawBoard(){
         </select>
       </label>
     </div>
-    ${showingBugs?`<p class="board-hint">${planfixMode?'Статусы из чек-листов и подзадач Planfix. Открытые пункты влияют на готовность.':'Находки из отчётов QA. Некоторые могут совпадать с багами Planfix. На готовность влияют только данные Planfix.'}</p>`:''}
+    ${showingBugs?`<p class="board-hint">${planfixMode?'Статусы из чек-листов и подзадач Planfix. Связанные отчёты открываются в карточке задачи.':'Здесь остаются находки без совпадения в Planfix. Связанные отчёты доступны у бага в чек-листе задачи.'}</p>`:''}
     <div class="lane-tools">
-      <div id="filter-tag" role="status"></div>
+      <div class="row wrapline"><div class="quality-links">
+        <a href="#changes/${r.id}">${icon('history')}Что изменилось</a>
+        <a href="#quality/${r.id}">${icon('chart')}Статистика</a>
+      </div><div id="filter-tag" role="status"></div></div>
       <div class="lane-actions">
         ${button('qa-fold-empty','Свернуть пустые','fold','text-btn')}
         ${button('qa-unfold','Развернуть все','unfold','text-btn')}
@@ -312,7 +317,7 @@ function card({t,item}){
     [item.priority,grouping==='severity'?'':item.severity].filter(Boolean).join(' · ');
   return `<article class="ticket ${tone}" data-task="${t.id}" data-issue="${item.key||''}">
     <a draggable="false" href="${dest}"><div class="ticket-no">${icon(bug?'bug':'test')}${esc(bug?item.code:'№'+t.id)}
-      ${r&&!bug?`<span class="ticket-ver">${icon('reports')}v${r.version}</span>`:''}${icon('next')}</div>
+      ${r&&!bug?`<span class="ticket-ver">${icon('reports')}v${r.version}</span>`:''}${item.reports?.length?`<span class="ticket-ver">${icon('reports')}QA · ${item.reports.length}</span>`:''}${icon('next')}</div>
       <strong>${esc(label)}</strong>
       ${bug?`<div class="ticket-foot">${info?`<span class="severity ${item.done?'resolved':''}">${esc(info)}</span>`:''}${grouping==='parent'?'':'№'+t.id}</div>`:
       `<div class="ticket-foot">${resultLabel(t)}${grouping!=='status'?`<span>${esc(t.status)}</span>`:''}</div>`}
@@ -328,7 +333,7 @@ function syncNote(r){
 }
 function watchRefresh(job,navigate=false){
   clearTimeout(refreshTimer);
-  if(!job?.running)return;
+  if(!job?.running||job.automatic)return;
   const nav=navigation;
   let status=$('.sync-progress');
   if(!status){
@@ -426,7 +431,7 @@ async function boardAction(b){
     case 'qa-about':return modal('Готовность релиза',`<p>Процент показывает долю готовых задач релиза. Для каждой задачи проверяем все уровни подзадач и чек-листов Planfix, включая вложенные баги.</p>
       <p>Для готовности достаточно одного пункта, если он единственный. Все подзадачи должны быть в статусе «Выполненная» или «Завершенная», все обычные пункты должны быть отмечены. Без пунктов задача считается непротестированной.</p>
       <p>Когда у готовой задачи появляется открытый пункт, после обновления она возвращается в работу. Статус родительской задачи и отчёты QA на процент не влияют.</p>
-      <p>В Planfix считаем багами пункты, чьи названия начинаются с Bug, «Баг» или «Дефект». Остальные пункты тоже влияют на готовность. Вкладка «Баги QA» показывает находки из отчётов отдельно, без суммирования с Planfix.</p>`)
+      <p>В Planfix считаем багами пункты, чьи названия начинаются с Bug, «Баг» или «Дефект». Остальные пункты тоже влияют на готовность. При совпадении с багом Planfix отчёт прикрепляется к нему, а дубль исчезает из «Багов QA».</p>`)
   }
 }
 
@@ -441,7 +446,9 @@ function planfixRows(rows, focus){
     const status=c.status||(c.done?'Выполнено':'Не выполнено');
     const label=`<div class="pf-item ${c.done?'checked':''}" ${c.key&&c.key===focus?'id="focus-check"':''}>
       ${icon(c.done?'ok':c.bug?'bug':'dot')}
-      <span>${c.status?pfButton(c.id,'№'+c.id):''}${esc(c.name)}</span><small>${esc(status)}</small>
+      <span>${c.status?pfButton(c.id,'№'+c.id):''}${esc(c.name)}
+        ${c.reports?.length?`<span class="evidence-links">${c.reports.map(ref=>`<a href="${link(ref)}">${icon('reports')}Отчёт QA v${ref.version}${ref.rev>1?' · ред. '+ref.rev:''}</a>`).join('')}</span>`:''}
+      </span><small>${esc(status)}</small>
     </div>`;
     if(!c.children?.length)return label;
     return `<div class="pf-branch">${label}<details open>
@@ -489,7 +496,7 @@ function taskPage(t){
             `<p>${t.otherReport?'По задаче есть другие версии. Для этого релиза отчёт не определён.':'Отчёт по этой задаче ещё не опубликован.'}</p>
             <div class="row wrapline">${editable()?button('upload','Загрузить отчёт','upload','btn primary'):''}${t.otherReport?`<a href="/reports/${t.id}">Другой отчёт</a>`:''}</div>`}
         </section>
-        ${r?`<section class="box"><h2>Баги из отчёта QA · ${t.issues.length}</h2>${bugRows||'<p class="muted">В этой версии багов по задаче нет.</p>'}${removed}</section>
+        ${r?`<section class="box"><h2>Баги QA без связи с Planfix · ${t.issues.length}</h2>${r.linked?`<p class="muted">Связано с Planfix · ${r.linked}. Ссылки на отчёты находятся в чек-листе выше.</p>`:''}${bugRows||(!r.linked?'<p class="muted">В этой версии багов по задаче нет.</p>':'')}${removed}</section>
         <section class="box"><h2>Проверки из отчёта · ${t.checks.length}</h2>${testRows(t.checks)}</section>`:''}
       </div>
       <aside class="box stack"><h2>Задача №${t.id}</h2>

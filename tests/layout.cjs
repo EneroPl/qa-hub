@@ -10,8 +10,6 @@ const longest = {id:2, name:'Я'.repeat(60), login:'m'.repeat(40), role:'tester'
 const sample = {id:3, name:'Анна Петрова', login:'a.petrova', role:'viewer', active:true};
 const report = {id:1, task:'100001', title:'Карточка товара и выбор способа доставки', day:'2026-12-16',
   author:'Импорт', release:'v3.34.0', verdict:'fix', bugs:3, version:1, rev:1, size:1234567};
-const scenario = {id:'reg-1', task:report.task, title:'Проверка корзины', taskTitle:report.title,
-  kind:'Проверка', platforms:['mobile'], actions:'Действия', expected:'Результат', smoke:true};
 const widths = [320,360,390,430,480,600,760,768,820,900,1024,1280,1366,1440,1920];
 const withShots = process.env.QA_SCREENSHOTS;
 const problems = new Set();
@@ -24,7 +22,7 @@ async function run() {
     const data = {
       me:{user:owner, setup:false, external:true},
       users:[owner], invitations:[],
-      reports:[{...report,history:[report]}], cases:[scenario]
+      reports:[{...report,history:[report]}]
     };
     await page.route('**/*', route=>{
       const url = new URL(route.request().url());
@@ -37,7 +35,7 @@ async function run() {
         return route.fulfill({json:data[key], status:data[key] ? 200 : 401});
       const file = url.pathname.slice(1);
       if(file.startsWith('file/'))return route.fulfill({contentType:'text/markdown',body:'# QA · Пример'});
-      if(!['ui.js','ui.css','board.js','board.css','markdown.js','markdown.css','brand.svg',''].includes(file) && !file.startsWith('reports/')) return route.abort();
+      if(!['ui.js','ui.css','board.js','board.css','quality.js','quality.css','markdown.js','markdown.css','brand.svg',''].includes(file) && !file.startsWith('reports/')) return route.abort();
       return route.fulfill({path:path.join(files, !file||file.startsWith('reports/')?'index.html':file)});
     });
     const check = async (label, sizes=widths)=>{
@@ -55,7 +53,7 @@ async function run() {
             if(innerWidth<=900&&sizes.some(s=>s.height>42))result.push('tall folded row');
             if(folded.some(l=>l.scrollWidth>l.clientWidth+1||l.scrollHeight>l.clientHeight+1))result.push('folded overflow');
           }
-          for(const el of document.querySelectorAll('header,nav,nav a,.columns,.stack,.box,.profile,.userline,.panel,.btn,.trail,dialog,.history,.check-item,.run-tools,.step-picker,.release-summary,.summary-qa,.menu,.account')) {
+          for(const el of document.querySelectorAll('header,nav,nav a,.columns,.stack,.box,.profile,.userline,.panel,.btn,.trail,dialog,.history,.quality-view,.q-events,.q-event,.q-metrics,.q-day,.quality-links,.release-summary,.summary-qa,.menu,.account')) {
             if(!el.getClientRects().length) continue;
             const box = el.getBoundingClientRect();
             if(box.left < -1 || box.right > right+1 || el.scrollWidth>el.clientWidth+1)
@@ -105,35 +103,14 @@ async function run() {
     await check('member');
     const writes=[];
     page.on('request',req=>{if(req.method()!=='GET')writes.push(req.method()+' '+req.url())});
-    await visit('/','.check-item');
-    assert.deepEqual(await page.locator('nav a').allTextContents(),['Релизы','Проверки','Настройки']);
-    await check('materials');
-    await page.locator('[data-act=upload]').click();
-    await check('upload',[320,360,600,768,1366]);
-    await page.keyboard.press('Escape');
+    await visit('/','.empty');
+    assert.deepEqual(await page.locator('nav a').allTextContents(),['Релизы','Настройки']);
+    await visit('/reports/100001','.viewer');
+    await check('viewer');
     await page.locator('[data-act=history]').click();
     await check('history',[320,360,600,768,1366]);
     assert.equal(await page.locator('.history a.name').getAttribute('href'),'/reports/100001/v1/r1');
     await page.keyboard.press('Escape');
-    data.cases=[
-      {...scenario,release:'v3.9.0'},
-      {...scenario,release:'v3.34.0',taskTitle:'Первая задача',pre:'Открыть документ'},
-      {...scenario,release:'v3.34.0',task:'100002',taskTitle:'Вторая задача',id:'reg-2'},
-      {...scenario,release:'v3.34.0',id:'reg-3',title:'Длинное название без пробелов '+'Я'.repeat(70),smoke:false,platforms:['pc']},
-      {...scenario,release:null,id:'reg-4'}
-    ];
-    await visit('/#regression','[data-scope=cases][aria-pressed=true]');
-    assert.equal(await page.locator('.check-item').count(),2);
-    assert.equal(await page.locator('#scenario option').count(),4);
-    await visit('/#reports','[data-scope=reports][aria-pressed=true]');
-    assert.equal(await page.locator('.check-item').count(),1);
-    await page.locator('#query').fill('нет совпадений');
-    await page.locator('[data-clear]').click();
-    assert.equal(await page.locator('.check-item').count(),2);
-    await page.locator('#query').fill('импорт');
-    assert.equal(await page.locator('.check-item').count(),1);
-    await visit('/reports/100001','.viewer');
-    await check('viewer');
     data.me.user=owner;
     data.me.releases=[{id:22,tag:'v3.34.0',synced:Date.now()/1000},{id:21,tag:'v3.33.0',synced:Date.now()/1000}];
     data.me.connected=true;
@@ -146,7 +123,13 @@ async function run() {
         {id:44,name:'Разработка',done:true,status:'Завершенная'},
         {id:45,name:'Тестирование '+ 'Я'.repeat(80),done:true,status:'Выполненная',nested:1,nestedDone:0,
          children:[{...pfBug,id:46,name:pfBug.title,bug:true}]}]};
-    const board={...data.me.releases[0],status:'В работе',tasks:[entry,returned,{...entry,id:'100002',name:'Я'.repeat(80),status:'Очередь разработки',readiness:'ready',total:1,completed:1,report:null,issues:[]}]};
+    const board={...data.me.releases[0],status:'В работе',automatic:true,tasks:[entry,returned,{...entry,id:'100002',name:'Я'.repeat(80),status:'Очередь разработки',readiness:'ready',total:1,completed:1,report:null,issues:[]}]};
+    const stamp=1797426540;
+    data['quality/22']={since:stamp-172800,observed:stamp,lastAuto:stamp,seq:6,tasks:18,
+      planfix:7,baseline:4,qa:2,counts:{returned:2,reopened:1,added:2},
+      days:[{day:'2026-12-13',ready:5,total:16},{day:'2026-12-14',ready:7,total:18},{day:'2026-12-15',ready:12,total:18}],
+      events:[{id:4,created:stamp,kind:'returned',available:true,task:'100001',name:entry.name,before:'4 из 4',after:'3 из 4'},
+      {id:3,created:stamp-1200,kind:'reopened',available:true,task:'100003',title:'Баг с сохранением документа',issue:'pf-task-46',name:returned.name,before:'Выполненная',after:'В работе'}]};
     const lanes=page.locator('.lanes');
     const checkBoardFit=async count=>{
       assert.equal(await lanes.locator('.lane:not(.folded)').count(),count);
@@ -182,62 +165,31 @@ async function run() {
     data['board/22/100001']={...board,tasks:[entry]};
     data['board/22/100003']={...board,tasks:[returned]};
     data['board/21/100001']={...data['board/21']};
-    await visit('/#checks/22','.source-tree .pf-item');
-    assert.equal(await page.locator('.check-item').first().getAttribute('data-id'),returned.id);
-    assert.equal(await page.locator('.source-tree .pf-item').count(),3);
-    assert.equal(await page.locator('.no-steps').count(),1);
-    await check('checks-list');
-    await page.locator('[data-scope=cases]').click();
-    assert.equal(await page.locator('.check-item').count(),2);
-    await page.locator('[data-id="100001"]').click();
-    assert.equal(await page.locator('#scenario option').count(),2,'Only matching task and release');
-    assert.equal(await page.locator('.evidence a').getAttribute('href'),'/reports/100001/v1/r1');
-    assert.ok((await page.locator('.step-body').innerText()).includes('Открыть документ'));
-    await page.locator('[data-mode=smoke]').click();
-    assert.equal(await page.locator('#scenario option').count(),1);
-    await page.locator('[data-mark=repeat]').click();
-    await page.locator('[data-mode=all]').click();
-    assert.equal(await page.locator('#scenario').inputValue(),'1');
-    await check('checks-step');
-    await page.locator('[data-mark=ok]').click();
-    await page.locator('#device').selectOption('mobile');
-    assert.equal(await page.locator('[data-mode=repeat] b').innerText(),'0');
-    await page.locator('[data-mark=ok]').click();
-    await page.locator('#device').selectOption('');
-    assert.equal(await page.locator('[data-mode=repeat] b').innerText(),'1');
-    await page.locator('[data-id="100002"]').click();
-    await page.locator('#device').selectOption('mobile');
-    await page.locator('[data-mark=repeat]').click();
-    await page.locator('.repeat-list').click();
-    assert.equal(await page.locator('.repeat-rows button').count(),2);
-    await check('repeat',[320,390,768,1366]);
-    await page.locator('.repeat-rows button').filter({hasText:'100001'}).click();
-    assert.equal(await page.locator('#scenario').inputValue(),'0');
-    assert.equal(await page.locator('#device').inputValue(),'');
-    await page.reload();
-    await page.locator('[data-mode=repeat]').click();
-    assert.equal(await page.locator('#scenario option').count(),1);
-    assert.equal(await page.locator('[data-mark=repeat]').getAttribute('aria-pressed'),'true');
-    await page.locator('[data-mark=ok]').click();
-    assert.equal(await page.locator('[data-mode=repeat] b').innerText(),'0');
-    await page.setViewportSize({width:390,height:840});
-    await page.locator('.check-back').click();
-    assert.equal(await page.locator('#check-detail').isVisible(),false);
-    await page.locator('[data-id="100001"]').click();
-    assert.equal(await page.locator('#check-list').isVisible(),false);
-    await page.setViewportSize({width:1366,height:768});
-    await page.locator('#check-release').selectOption('21');
-    await page.locator('a[href="#releases/21/100001"]').waitFor();
-    assert.equal(await page.locator('#scenario').count(),0);
-    assert.equal(await page.locator('.repeat-list').isVisible(),false);
-    assert.equal(await page.locator('.evidence a').count(),0);
+    await visit('/#checks/22','.lanes');
+    assert.ok(page.url().endsWith('#releases/22'));
+    assert.equal(await page.locator('[href*="#checks"]').count(),0);
+    await page.locator('.quality-links [href="#quality/22"]').click();
+    await page.locator('.q-days').waitFor();
+    await check('quality');
+    assert.deepEqual(await page.locator('.q-metric b').allTextContents(),['18','9','2','1']);
+    await page.locator('.q-metric a').first().click();
+    await page.locator('.q-event').first().waitFor();
+    assert.equal(await page.locator('#q-kind').inputValue(),'returned');
+    await page.locator('#q-kind').selectOption('all');
+    await page.locator('.q-event a').first().waitFor();
+    await check('changes');
+    await page.locator('.q-event a').last().click();
+    await page.locator('#focus-check').waitFor();
     data.me.user=sample;
-    await visit('/#checks/22/100001','#scenario');
-    assert.equal(await page.locator('[data-act=upload],[data-mark],[data-act=qa-sync]').count(),0);
-    assert.equal(await page.locator('.repeat-list').isVisible(),false);
-    assert.deepEqual(writes,[],'Monitoring and personal marks are read-only');
+    await visit('/#checks/22/100001','.task-detail .issue-row');
+    assert.ok(page.url().endsWith('#releases/22/100001'));
+    assert.equal(await page.locator('[data-act=upload],[data-act=qa-sync]').count(),0);
+    assert.deepEqual(writes,[],'Viewer navigation must be read-only');
     data.me.user=owner;
     await visit('/','.lanes');
+    await page.locator('[data-act=upload]').click();
+    await check('upload',[320,360,600,768,1366]);
+    await page.keyboard.press('Escape');
     await check('board');
     assert.equal(await page.locator('.ticket button,[draggable=true]').count(),0);
     assert.equal(await page.locator('.ring b').innerText(),'33,3%');

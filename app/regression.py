@@ -62,7 +62,7 @@ def _qa_inputs(tid,tag,path,hidden=()):
 
 
 def _task_inputs(task,tag,report,path):
-    hidden=tuple((report or {}).get('dismissed',[]))
+    hidden=tuple((report or {}).get('dismissed',[]))+tuple(task.get('linkedIssues',{}))
     checks,notes,other_names,filtered=_qa_inputs(task['id'],tag,path,hidden)
     # Match only a complete title inside this task, never a fragment in a description.
     bugs=[]
@@ -113,12 +113,12 @@ def source(board,inputs):
     for item in inputs:
         t=item.task
         report_id=item.report['id'] if item.report else None
-        bugs=[b for _,b in item.bugs]
+        bugs=[{k:v for k,v in b.items() if k!='reports'} for _,b in item.bugs]
         if item.filtered:
             report_id=('direct',report_id)
             if item.report and item.report.get('dismissed'):
                 report_id=(*report_id,item.report['dismissed'])
-            bugs=item.bugs
+            bugs=[(n,b) for (n,_),b in zip(item.bugs,bugs)]
         items.append((t['id'],t['name'],t['treeLoaded'],bugs,report_id))
     return digest(json.dumps([board['tag'],sorted(items)],sort_keys=True))
 

@@ -1,0 +1,185 @@
+"""Only synthetic observations. No network or shared QA files."""
+import json
+import os
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+from app import planfix, quality, server, storage
+from test_hub import Browser
+from test_markdown import REPORT, QA, MD
+
+
+class QualityTests(unittest.TestCase):
+    def setUp(self):
+        root=Path(self.enterContext(tempfile.TemporaryDirectory()))
+        for mod in (server,storage):
+            for key,value in dict(DATA=root,FILES=root/'files',TEMP=root/'inbox').items():
+                if hasattr(mod,key):
+                    self.enterContext(patch.object(mod,key,value))
+        self.enterContext(patch.object(server,'EXTERNAL',''))
+        self.enterContext(patch.object(planfix,'_job',{}))
+        self.enterContext(patch.dict(os.environ,QA_PLANFIX_TOKEN='example',QA_PLANFIX_ORIGIN='https://example.planfix.ru'))
+        storage.init()
+        self.c=Browser(self)
+        self.release='В работе'
+        self.task=dict(name='Встречи',status='Тестирование',updated=1,treeLoaded=True,
+                       subtasks=[dict(name='Тест',id=20,status='Выполненная',done=True)],checklist=[])
+        self.bug=dict(name='Bug: Две встречи вместо одной',description='Дубль',status='В работе',id=45,done=False)
+        self.data={'901':self.task}
+        self.tag='v2.10.0'
+
+    def snapshot(self,rid=800,task=None,auto=False):
+        with patch.object(planfix,'fetch',return_value=(self.tag,self.release,self.data)),\
+             patch.object(planfix,'task_headers',return_value={}),\
+             patch.object(planfix,'task_details',side_effect=lambda tid,*args:json.loads(json.dumps(self.data[tid]))):
+            planfix.snapshot(rid,task,automatic=auto)
+
+    def report(self,query=''):
+        return self.c.request('/api/quality/800',headers={'QUERY_STRING':query})
+
+    def task_view(self):
+        return self.c.request('/api/board/800/901')['tasks'][0]
+
+    def test_daily_moscow_and_repeated_transitions(self):
+        with patch.object(quality.time,'time',return_value=1797440400):
+            self.snapshot()
+            self.assertEqual(self.report()['counts'],{})
+            self.assertEqual(self.report()['days'][0]['ready'],1)
+            self.task['subtasks'].append(self.bug)
+            self.snapshot(task='901')
+            self.assertEqual(self.report()['counts'],{'returned':1,'found':1})
+            self.snapshot()
+            self.assertEqual(self.report('period=last')['events'],[])
+            self.assertEqual(len(self.report()['days']),1)
+            self.assertEqual(self.report()['days'][0]['ready'],0)
+        with patch.object(quality.time,'time',return_value=1797440400+86400):
+            self.bug.update(done=True,status='Выполненная')
+            self.snapshot()
+            self.bug.update(done=False,status='В работе')
+            self.snapshot()
+            self.snapshot()
+            result=self.report()
+            self.assertEqual(result['counts'],dict(ready=1,returned=2,found=1,fixed=1,reopened=1))
+            self.assertEqual(result['planfix'],1)
+            self.assertEqual(len(result['days']),2)
+            self.assertEqual(len(self.report('kind=returned')['events']),2)
+            self.assertEqual(result['events'][0]['issue'],'pf-task-45')
+            storage.init()
+            self.assertEqual(result,self.report())
+
+    def test_baseline_removal_return_and_failure(self):
+        self.task['checklist'].append(dict(name='Баг: Проблема',id=45,done=False))
+        self.task['subtasks'].append(self.bug)
+        self.snapshot()
+        first=self.report()
+        self.assertEqual((first['baseline'],first['planfix'],first['events']),(2,2,[]))
+        with patch.object(planfix,'fetch',side_effect=storage.Problem('Ошибка')):
+            planfix._run([800],None)
+        self.assertEqual(self.report(),first)
+        self.data={}
+        self.snapshot()
+        self.assertEqual((self.report()['tasks'],self.report()['ever']),(0,1))
+        self.assertEqual(self.report()['events'][0]['kind'],'removed')
+        self.assertFalse(self.report()['events'][0]['available'])
+        self.data={'901':self.task}
+        self.snapshot()
+        result=self.report()
+        self.assertEqual(result['planfix'],2)
+        self.assertEqual(result['counts'],dict(removed=1,added=1,restored=2))
+
+    def test_match_after_publish_then_rename_and_retest(self):
+        self.snapshot()
+        self.c.request(QA,REPORT,headers=MD)
+        self.assertEqual(len(self.task_view()['issues']),1)
+        self.assertEqual(self.report()['qa'],1)
+        self.task['subtasks'].append(self.bug)
+        self.snapshot()
+        task=self.task_view()
+        self.assertEqual(task['issues'],[])
+        self.assertEqual(task['report']['bugs'],0)
+        self.assertEqual(task['report']['linked'],1)
+        self.assertEqual(task['checklist'][1]['reports'][0]['version'],1)
+        self.assertEqual(self.report()['qa'],0)
+        self.assertEqual(self.report()['planfix'],1)
+        self.assertEqual(self.c.request(QA),REPORT)
+        plan=self.c.request('/api/releases/800/regression/plan.md').decode()
+        self.assertNotIn('BUG-01',plan)
+        self.assertIn('Создание повторной встречи',plan)
+        self.assertIn('Две встречи вместо одной',plan)
+        new=REPORT.replace('Версия: 1'.encode(),'Версия: 2'.encode())
+        self.c.request(QA,new,headers={**MD,'HTTP_X_QA_RETEST':'1'})
+        self.bug['name']='Баг: Переименован'
+        self.snapshot()
+        self.assertEqual([r['version'] for r in self.task_view()['planfixIssues'][0]['reports']],[2,1])
+        self.task['subtasks'].pop()
+        self.snapshot()
+        self.assertEqual(len(self.task_view()['issues']),1)
+
+    def test_match_after_planfix_is_scoped_and_unambiguous(self):
+        self.task['subtasks'].extend([self.bug,dict(self.bug,id=46)])
+        self.snapshot()
+        self.c.request(QA,REPORT,headers=MD)
+        self.assertEqual(len(self.task_view()['issues']),1)
+        self.task['subtasks'].pop()
+        self.tag='v2.11.0'
+        self.snapshot(801)
+        self.assertIsNone(self.c.request('/api/board/801/901')['tasks'][0]['report'])
+        self.tag='v2.10.0'
+        self.snapshot()
+        self.assertEqual(len(self.task_view()['issues']),0)
+        self.assertNotIn('reports',self.c.request('/api/board/801/901')['tasks'][0]['planfixIssues'][0])
+
+    def test_manual_rejection_and_restore(self):
+        self.snapshot()
+        self.c.request(QA,REPORT,headers=MD)
+        request=dict(task='901',release=800,action='dismiss',key='1-1')
+        self.c.request('/api/qa-issue',request)
+        self.task['subtasks'].append(self.bug)
+        self.snapshot()
+        self.assertNotIn('reports',self.task_view()['planfixIssues'][0])
+        self.assertEqual(self.report()['qa'],0)
+        self.c.request('/api/qa-issue',dict(request,action='restore'))
+        self.assertEqual(self.task_view()['planfixIssues'][0]['reports'][0]['item'],1)
+        self.assertEqual(self.task_view()['issues'],[])
+
+    def test_automatic_selection_interval_busy_and_final_state(self):
+        for rid,status in [(800,'В работе'),(801,'Тестирование'),(802,'Завершённая'),(803,'На паузе')]:
+            self.release=status
+            self.snapshot(rid)
+        with patch.object(planfix,'_begin') as launch:
+            planfix.tick()
+            launch.assert_called_once_with([803],automatic=True)
+            planfix._job['running']=True
+            planfix.tick()
+            launch.assert_called_once()
+            planfix._job.clear()
+        with patch.object(planfix,'snapshot') as run:
+            for rid in range(800,804):
+                planfix._run([rid],None,automatic=True)
+            self.assertEqual([c.args[0] for c in run.call_args_list],[800,801,803])
+            self.assertTrue(all(c.kwargs['fast'] for c in run.call_args_list))
+            planfix._run([800],None,automatic=True)
+            self.assertEqual(run.call_count,3)
+            with patch.object(planfix.time,'time',return_value=planfix.time.time()+300):
+                planfix._run([800],None,automatic=True)
+                self.assertEqual(run.call_count,4)
+            with patch.object(planfix.time,'time',return_value=planfix.time.time()+3600):
+                planfix._run([800],None,automatic=True)
+                self.assertFalse(run.call_args.kwargs['fast'])
+        self.release='Завершенная'
+        self.snapshot(800,auto=True)
+        self.assertFalse(self.c.request('/api/board/800')['automatic'])
+        self.assertGreater(self.report()['lastAuto'],0)
+        self.assertTrue(planfix.scheduled('Выполненная'))
+        for name in ('Завершён',' завершена ','Завершенный','Завершённая','Completed'):
+            self.assertFalse(planfix.scheduled(name))
+
+    def test_history_requires_browser_session(self):
+        self.snapshot()
+        self.c.request('/api/quality/800',None,400,{'QUERY_STRING':'kind=invalid'})
+        self.c.request('/api/password',dict(password='temporary-pw'))
+        Browser(self).request('/api/quality/800',None,401)
+        token=self.c.request('/api/codex',dict(action='create'))['token']
+        Browser(self).request('/api/quality/800',None,403,{'HTTP_X_QA_CODEX':token})
