@@ -23,7 +23,7 @@ const target=document.getElementById("go");
 const path=location.hash.slice(1);
 if(/^\/reports\/[a-zA-Z0-9_][a-zA-Z0-9_.-]{0,63}(?:\/v\d+(?:\/r\d+)?)?$/.test(path)){
   target.pathname=path;
-} else if(/^(?:settings|(?:quality|changes)\/[1-9]\d{0,9}|inbox(?:\/[1-9]\d{0,15})?|regression|reports|checks(?:\/(?:all|[1-9]\d{0,9})(?:\/[a-zA-Z0-9_][a-zA-Z0-9_.-]{0,63})?)?|(?:releases|bugs|pfbugs)(?:\/[1-9]\d{0,9}){0,2})$/.test(path)){
+} else if(/^(?:settings|taskbook|(?:quality|changes)\/[1-9]\d{0,9}|inbox(?:\/[1-9]\d{0,15})?|regression|reports|checks(?:\/(?:all|[1-9]\d{0,9})(?:\/[a-zA-Z0-9_][a-zA-Z0-9_.-]{0,63})?)?|(?:releases|bugs|pfbugs)(?:\/[1-9]\d{0,9}){0,2})$/.test(path)){
   target.hash=path;
 }
 location.replace(target.href);

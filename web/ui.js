@@ -2,6 +2,9 @@
 const $ = (s, root=document)=>root.querySelector(s);
 const app=$('#app'), dlg=$('#dialog');
 const paths={
+  taskbook:'M7 5H5a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2V7a2 2 0 0 0-2-2h-2M8 3h8v4H8zM8 13l3 3 5-6',
+  bell:'M18 9a6 6 0 0 0-12 0c0 6-2.5 6-2.5 8h17C20.5 15 18 15 18 9M10 20a2.3 2.3 0 0 0 4 0',
+  flag:'M5 21V4q3-2 7 0t7 0v10q-3 2-7 0t-7 0',
   chart:'M3 3v18h18M7 15l5-6 4 3 5-8',
   collapse:'M11 6l-6 6 6 6M19 6l-6 6 6 6',
   fold:'M3 12h7m-3-3 3 3-3 3m14-3h-7m3-3-3 3 3 3M3 4h18M3 20h18',
@@ -100,10 +103,12 @@ function login(){
 }
 function shell(tab,content){
   const suffix=tab==='board'&&board?.id?'/'+board.id:'';
-  const entries=[['board','Релизы','/#releases'+suffix],['settings','Настройки','/#settings']];
+  const entries=[['board','Релизы','/#releases'+suffix],['taskbook','Задачник','/#taskbook'],['settings','Настройки','/#settings']];
   app.innerHTML=`<header class="top"><div class="wrap">${brand}<nav aria-label="Разделы">${entries.map(([key,label,url])=>`<a ${key===tab?'aria-current="page"':''} href="${url}">${icon(key)}${label}</a>`).join('')}</nav>
   <button class="user" data-act="profile" aria-label="Профиль · ${esc(me.name)}" aria-expanded="false">${avatar(me.name)}<span class="label">${esc(me.name)}</span>${icon('down')}</button>
   </div></header><main class="wrap">${content}</main>`
+  taskbookBadge(session.unread||0);
+  watchTaskbook()
 }
 const title=(text,count='',action='')=>`<div class="between title"><div class="section-name"><h1>${text}</h1>${count!==''?`<span class="count">${count}</span>`:''}</div>${action}</div>`;
 const search=label=>`<label class="field">${icon('search')}<input type="search" id="query" aria-label="${label}" placeholder="${label}"></label>`;
@@ -342,6 +347,7 @@ function openMenu(b){
 }
 async function act(b){
   const type=b.dataset.act;
+  if(type.startsWith('book-'))return taskbookAction(b);
   if(type.startsWith('qa-'))return boardAction(b);
   if(type==='close')dlg.close();
   if(type==='profile')openMenu(b);
@@ -447,7 +453,7 @@ document.addEventListener('submit',async e=>{
 });
 let navigation=0;
 async function route(){
-  const nav=++navigation;clearTimeout(refreshTimer);
+  const nav=++navigation;clearTimeout(refreshTimer);clearTimeout(bookTimer);
   dismissMenu();dlg.close();
   try{
     if(location.hash.startsWith('#join='))return join();
@@ -455,6 +461,7 @@ async function route(){
     if(nav!==navigation)return;
     session=account;me=session.user;
     if(location.pathname==='/'){
+      if(location.hash==='#taskbook')return await taskbookPage(nav);
       const qualityRoute=location.hash.match(/^#(quality|changes)\/([1-9]\d{0,9})(?:\?([^#]*))?$/);
       if(qualityRoute)return await qualityPage(nav,qualityRoute);
       const inbox=location.hash.match(/^#inbox(?:\/([1-9]\d{0,15}))?$/);

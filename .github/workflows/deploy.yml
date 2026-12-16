@@ -27,6 +27,7 @@ jobs:
           node --check web/ui.js
           node --check web/board.js
           node --check web/quality.js
+          node --check web/taskbook.js
           node --check web/markdown.js
           sh -n deploy/trigger.sh
 

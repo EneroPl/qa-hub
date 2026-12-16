@@ -215,6 +215,8 @@ def observe(db,rid,previous,*,full=False,automatic=False,now=None):
         for key in old_bugs.keys()-current_bugs.keys():
             event('bugRemoved',tid,key=key,title=old_bugs[key]['name'])
     reconcile(db,rid,release['tag'],items)
+    from . import taskbook
+    taskbook.observe(db,release,items,old,now)
 
 
 def report(db,rid,until=None,period='all',kind='all'):

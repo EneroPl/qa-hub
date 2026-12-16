@@ -159,9 +159,9 @@ function category({t,item}){
   if(grouping==='verdict')return t.report?verdicts[t.report.verdict]||'Без вердикта':'Без отчёта';
   return (planfixMode?item.status:t.status)||'Статус не указан'
 }
-function laneStyle(label){
-  if(grouping==='parent')return [0,'review','test'];
-  if(grouping==='severity'){
+function laneStyle(label,mode=grouping){
+  if(mode==='parent')return [0,'review','test'];
+  if(mode==='severity'){
     const idx=severities.indexOf(label);
     return [idx<0?9:idx,idx<0?'queue':['danger','danger','pause','work','queue'][idx],'bug']
   }
@@ -188,6 +188,7 @@ function laneLabels(){
 // One preference per account, tab and grouping. Task IDs are local to the release.
 const laneMemory=new Map();
 function laneStorageKey(){
+  if($('.taskbook'))return 'qa.lanes.v1.'+me.id+'.taskbook';
   const tab=planfixMode?'pfbugs':showingBugs?'bugs':'tasks';
   return `qa.lanes.v1.${me.id}.${tab}.${grouping}${grouping==='parent'?'.'+board.id:''}`
 }
@@ -472,6 +473,7 @@ function planfixRows(rows, focus){
 }
 function taskPage(t){
   const r=t.report;
+  const fromBook=new URLSearchParams(location.hash.split('?')[1]).get('from')==='taskbook';
   const requested=new URLSearchParams(location.hash.split('?')[1]).get('issue');
   const selected=t.issues.find(i=>i.key===requested);
   const review=(i,remove)=>editable()?`<button type="button" class="text-btn issue-review" data-act="qa-review"
@@ -481,8 +483,9 @@ function taskPage(t){
   const bugRows=t.issues.map(i=>`<details class="issue-row" ${i===selected?'open id="focus-issue"':''}>
     <summary>${icon('bug')}<span><small>${esc([i.code,i.priority,i.severity].filter(Boolean).join(' · '))}</small><strong>${esc(i.title)}</strong></span>${arrow}</summary>
     <div class="stack"><p>${esc(i.summary||'Подробности в отчёте')}</p>${review(i,true)}</div></details>`).join('');
-  shell('board',`<article class="task-detail">
-    <a class="go-back" href="${boardUrl(board.id)}">${icon('back')} ${planfixMode?'Баги Planfix':showingBugs?'Баги QA':'Задачи'} · ${esc(board.tag)}</a>
+  shell(fromBook?'taskbook':'board',`<article class="task-detail">
+    ${fromBook?`<a class="go-back" href="#taskbook">${icon('back')} К задачнику</a>`:
+      `<a class="go-back" href="${boardUrl(board.id)}">${icon('back')} ${planfixMode?'Баги Planfix':showingBugs?'Баги QA':'Задачи'} · ${esc(board.tag)}</a>`}
     <div class="between wrapline detail-head"><h1>${esc(t.name)}</h1>${pfButton(t.id,'№'+t.id+' в Planfix')}</div>
     <div class="sync-progress" role="status" hidden></div>
     ${syncNote(board)}
@@ -515,7 +518,8 @@ function taskPage(t){
       </div>
       <aside class="box stack"><h2>Задача №${t.id}</h2>
         <dl><dt>Статус Planfix</dt><dd>${esc(t.status)}</dd><dt>Обновлено</dt><dd>${when(t.updated)}</dd>
-        <dt>Релиз</dt><dd>${esc(board.tag)}</dd>${r?`<dt>Ветка</dt><dd>${esc(r.branch||'—')}</dd><dt>Сборка</dt><dd>${esc(r.frontend?.slice(0,12)||'—')}</dd>`:''}</dl>
+        <dt>Релиз</dt><dd><a href="#releases/${board.id}">${esc(board.tag)}</a></dd>${r?`<dt>Ветка</dt><dd>${esc(r.branch||'—')}</dd><dt>Сборка</dt><dd>${esc(r.frontend?.slice(0,12)||'—')}</dd>`:''}</dl>
+        <div id="subscription">${subscriptionControl(board)}</div>
         ${editable()&&session.connected?`<button class="btn" data-act="qa-sync" data-task="${t.id}">${icon('sync')}Обновить задачу</button>`:''}
         ${button('qa-copy','Ссылка на задачу','link')}
       </aside>

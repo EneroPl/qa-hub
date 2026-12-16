@@ -16,7 +16,7 @@ from wsgiref.util import FileWrapper
 from .storage import (ROOT, TEMP, ROLES, database, public_user, matches, password, plan,
                       latest, publish, cleanup, catalog, location, Problem)
 from .mdreports import TASK
-from . import board, planfix, mdreports as md, regression, storage, compact, inbox, quality
+from . import board, planfix, mdreports as md, regression, storage, compact, inbox, quality, taskbook
 
 WEB = ROOT / 'web'
 PORT = int(os.getenv('QA_PORT', '8180'))
@@ -28,7 +28,7 @@ LINK_BASE = os.getenv('QA_LINK_BASE', '').rstrip('/') if EXTERNAL else ''
 REVISION = os.getenv('QA_REVISION', 'local')
 AUTH_COOKIE = '__Host-ygqa' if EXTERNAL else 'ygqa'
 PUBLIC = {'/ui.js', '/ui.css', '/brand.svg', '/board.js','/board.css','/markdown.js','/markdown.css',
-          '/quality.js','/quality.css'}
+          '/quality.js','/quality.css','/taskbook.js','/taskbook.css'}
 MARKDOWN = 'text/markdown; charset=utf-8'
 PLAIN = 'text/plain; charset=utf-8'
 attempts = deque()
@@ -549,6 +549,10 @@ class Request:
                 if path == '/api/preview':
                     return self.respond(preview(db,user,env))
                 args = self.body()
+                if path == '/api/taskbook/subscription':
+                    return self.respond(taskbook.subscribe(db,user['id'],args))
+                if path == '/api/taskbook/read':
+                    return self.respond(taskbook.mark(db,user['id'],args))
                 if path == '/api/codex':
                     return self.respond(codex_key(db,user,args))
                 if path == '/api/qa-issue':
@@ -577,6 +581,11 @@ class Request:
                 if path == '/api/invitations':
                     return self.respond(invitations(db,user,args,origin))
             else:
+                if path == '/api/taskbook/unread':
+                    return self.respond(dict(unread=taskbook.unread(db,user['id'])))
+                if path == '/api/taskbook':
+                    db.execute('BEGIN')
+                    return self.respond(taskbook.page(db,user['id'],parse_qs(env.get('QUERY_STRING',''))))
                 if path == '/api/me':
                     key=db.execute('SELECT created FROM codex_keys WHERE uid=?',(user['id'],)).fetchone()
                     devices=[dict(d) for d in db.execute(
@@ -584,6 +593,7 @@ class Request:
                     return self.respond(dict(user=public_user(user),setup=local_setup,external=bool(EXTERNAL),
                                              codexDevices=devices,
                                              inboxCount=inbox.pending(db,user,count=True),
+                                             unread=taskbook.unread(db,user['id']),
                                              codexCreated=key[0] if key else None,
                                              planfix=PLANFIX,linkBase=LINK_BASE,connected=planfix.enabled(),
                                              preferences=board.preferences(db,user['id']),releases=board.releases(db),
@@ -607,7 +617,10 @@ class Request:
                 m = re.fullmatch(r'/api/board/([1-9][0-9]{0,9})(?:/([1-9][0-9]{0,9}))?',path)
                 if m:
                     db.execute('BEGIN')
-                    return self.respond(board.build(db,int(m[1]),m[2]))
+                    data=board.build(db,int(m[1]),m[2])
+                    if m[2]:
+                        data.update(taskbook.membership(db,user['id'],int(m[1]),m[2],data['status']))
+                    return self.respond(data)
                 if path == '/api/reports':
                     return self.respond(catalog(db))
                 if path == '/api/users':

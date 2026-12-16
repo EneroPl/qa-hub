@@ -121,6 +121,21 @@ def init():
         CREATE TABLE IF NOT EXISTS preferences(
           uid INTEGER PRIMARY KEY REFERENCES users(id), pinned INTEGER REFERENCES releases(id),
           compact INTEGER NOT NULL);
+        CREATE TABLE IF NOT EXISTS subscriptions(
+          uid INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+          rid INTEGER NOT NULL REFERENCES releases(id) ON DELETE CASCADE,
+          task TEXT NOT NULL, created INTEGER NOT NULL, PRIMARY KEY(uid,rid,task));
+        CREATE INDEX IF NOT EXISTS subscriptions_by_task ON subscriptions(rid,task);
+        CREATE TABLE IF NOT EXISTS tested_tasks(
+          rid INTEGER NOT NULL REFERENCES releases(id) ON DELETE CASCADE, task TEXT NOT NULL,
+          PRIMARY KEY(rid,task));
+        CREATE TABLE IF NOT EXISTS chronicle(
+          id INTEGER PRIMARY KEY AUTOINCREMENT, uid INTEGER NOT NULL, rid INTEGER NOT NULL,
+          task TEXT NOT NULL, kind TEXT NOT NULL, reason TEXT NOT NULL,
+          created INTEGER NOT NULL, viewed INTEGER,
+          FOREIGN KEY(uid,rid,task) REFERENCES subscriptions(uid,rid,task) ON DELETE CASCADE);
+        CREATE INDEX IF NOT EXISTS chronicle_by_reader ON chronicle(uid,viewed,id);
+        CREATE INDEX IF NOT EXISTS chronicle_by_task ON chronicle(uid,rid,task);
         """)
         from . import quality
         quality.init(db)

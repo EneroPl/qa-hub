@@ -35,7 +35,7 @@ async function run() {
         return route.fulfill({json:data[key], status:data[key] ? 200 : 401});
       const file = url.pathname.slice(1);
       if(file.startsWith('file/'))return route.fulfill({contentType:'text/markdown',body:'# QA · Пример'});
-      if(!['ui.js','ui.css','board.js','board.css','quality.js','quality.css','markdown.js','markdown.css','brand.svg',''].includes(file) && !file.startsWith('reports/')) return route.abort();
+      if(!['ui.js','ui.css','board.js','board.css','quality.js','quality.css','taskbook.js','taskbook.css','markdown.js','markdown.css','brand.svg',''].includes(file) && !file.startsWith('reports/')) return route.abort();
       return route.fulfill({path:path.join(files, !file||file.startsWith('reports/')?'index.html':file)});
     });
     const check = async (label, sizes=widths)=>{
@@ -104,7 +104,51 @@ async function run() {
     const writes=[];
     page.on('request',req=>{if(req.method()!=='GET')writes.push(req.method()+' '+req.url())});
     await visit('/','.empty');
-    assert.deepEqual(await page.locator('nav a').allTextContents(),['Релизы','Настройки']);
+    assert.deepEqual(await page.locator('nav a').allTextContents(),['Релизы','Задачник','Настройки']);
+    data.me.user=sample;
+    data.taskbook={tasks:[],events:[],more:false,unread:0,stale:[]};
+    await visit('/#taskbook','.book-welcome');
+    await check('book-empty');
+    data.me.unread=2;
+    data.taskbook.unread=2;
+    data.taskbook.tasks=[
+      ['Сортировка документов по дате','Очередь','Очередь'],
+      ['Фильтр по участникам встречи','В работе','В ретест',2],
+      ['Перенос события на другой день','В работе','В работе'],
+      ['Повторные встречи в календаре','Выполненная'],
+      ['История правок документа','Выполненная','Выполненная'],
+      ['Карточка участника проекта','На ревью'],
+      ['Выбор часового пояса для встречи','В работе','Очередь'],
+    ].map(([name,status,test,openBugs],i)=>({name,status,development:[{id:250+i,status}],id:String(100001+i),tests:test?[test]:[],release:22,tag:'v3.34.0',openBugs}));
+    data.taskbook.events=[
+      {id:2,task:'100002',release:22,kind:'retest',created:Date.now()/1000,reason:'Тестовая подзадача №123456 · В ретест'},
+      {id:1,task:'100004',release:22,kind:'first',created:Date.now()/1000-600,reason:'Разработка выполнена, тестовой подзадачи ещё нет'}
+    ];
+    await page.reload();
+    await page.locator('.notice').first().waitFor();
+    const switcher=page.getByRole('switch',{name:'Только непрочитанные'});
+    await switcher.click();
+    await page.locator('[role=switch][aria-checked=false]').waitFor();
+    await switcher.click();
+    await page.locator('[role=switch][aria-checked=true]').waitFor();
+    await check('book');
+    await page.locator('[data-act=book-collapse]').click();
+    await check('book-folded',[1024,1366]);
+    await page.locator('[data-act=book-collapse]').click();
+    await page.setViewportSize({width:360,height:800});
+    await page.locator('[data-view=news]').click();
+    await check('book-news',[320,360,480,768]);
+    await page.locator('[data-view=tasks]').click();
+    await page.setViewportSize({width:1366,height:800});
+    assert.equal(await page.locator('.taskbook .ticket').count(),7);
+    assert.deepEqual(await page.locator('.taskbook .lane-label').allTextContents(),['Очередь','В работе','На паузе','На ревью','Выполненная']);
+    assert.equal(await page.locator('[data-lane="В работе"] .ticket[data-task="100002"]').count(),1);
+    assert.equal(await page.locator('.taskbook .ticket a[draggable="false"]').count(),7);
+    assert.equal(await page.locator('.lane.folded').count(),0);
+    await page.locator('[data-act=qa-fold-empty]').click();
+    assert.equal(await page.locator('.lane.folded').count(),1);
+    await page.locator('[data-act=qa-unfold]').click();
+    data.me.unread=0;
     await visit('/reports/100001','.viewer');
     await check('viewer');
     await page.locator('[data-act=history]').click();
@@ -166,6 +210,7 @@ async function run() {
     data['board/22/100003']={...board,tasks:[returned]};
     data['board/21/100001']={...data['board/21']};
     await visit('/#checks/22','.lanes');
+    await page.waitForURL('**/#releases/22');
     assert.ok(page.url().endsWith('#releases/22'));
     assert.equal(await page.locator('[href*="#checks"]').count(),0);
     await page.locator('.quality-links [href="#quality/22"]').click();
