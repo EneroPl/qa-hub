@@ -81,8 +81,9 @@ function progressPanel(){
     <span>${icon(symbol)}${label}</span><b>${n}</b></button>`;
   return `<section class="summary-qa" aria-label="Готовность релиза">
     <button class="goal" data-act="qa-about" title="Как считается готовность">
-      <span class="ring"><svg aria-hidden="true" viewBox="0 0 80 80"><circle cx="40" cy="40" r="34"/><circle cx="40" cy="40" r="34" pathLength="100" stroke-dasharray="${unknown?0:percent} 100"/></svg><b>${total&&!unknown?percent.toLocaleString('ru')+'%':'—'}</b></span>
-      <span><strong>Готовность релиза</strong><span>${unknown?'Обновите данные из Planfix':done+' из '+total+' готовы'}</span></span>
+      <span class="ring"><b>${total&&!unknown?percent.toLocaleString('ru')+'%':'—'}</b></span>
+      <span class="goal-text"><span>Готовность <strong>${unknown?'Нет данных':done+' из '+total}</strong></span>
+        <progress value="${unknown?0:percent}" max="100" aria-label="Готовность релиза"></progress></span>
     </button>
     ${metric('ready',done,'Готовы','ok')}${metric('pending',pending,'Не завершены','pause')}
     ${metric('untested',untested,'Без тестов','dot')}${metric('open',unknown?'—':openBugs(bugs),'Открытые баги PF','bug')}
@@ -95,17 +96,21 @@ function drawBoard(){
   const warning=r.error;
   const canSync=editable()&&session.connected;
   shell('board',`<div class="dashboard ${session.preferences?.compact?'dense':''}">
-    <div class="between wrapline release-head"><div>
-      <div class="row"><h1>Релиз</h1><label class="tag-picker">${icon('release')}${esc(r.tag)} ${icon('down')}
-        <select aria-label="Выбрать релиз" id="release-picker">${releaseOptions(r.id)}</select></label><span class="pill source-state">${esc(r.status)}</span>
-        ${canSync&&me.role==='admin'?button('qa-connect','Подключить релиз','add','small-btn'):''}</div>
-      <div class="source-line">${pfButton(r.id,'Planfix №'+r.id)}<span>Обновлено ${when(r.synced)}</span>
+    <header class="release-summary">
+      <div class="release-head">
+        <div class="release-id"><h1>Релиз</h1>
+          <label class="tag-picker">${icon('release')}${esc(r.tag)} ${icon('down')}
+            <select aria-label="Выбрать релиз" id="release-picker">${releaseOptions(r.id)}</select></label>
+          <span class="pill source-state">${esc(r.status)}</span>
+          ${canSync&&me.role==='admin'?button('qa-connect','Подключить релиз','add','small-btn'):''}
+        </div>
+        <div class="source-line">${pfButton(r.id,'Planfix №'+r.id)}<span>Обновлено ${when(r.synced)}</span></div>
+        <div class="sync-actions">${canSync?button('qa-sync','Обновить из Planfix','sync'):''}${editable()?button('upload','Загрузить отчёт','upload','btn primary'):''}</div>
       </div>
-    </div>
-    <div class="row sync-actions">${canSync?button('qa-sync','Обновить из Planfix','sync'):''}${editable()?button('upload','Загрузить отчёт','upload','btn primary'):''}</div></div>
-    <div class="sync-progress" role="status" hidden></div>
-    ${warning?`<p class="error">${esc(warning)} Показаны данные от ${when(r.synced)}.</p>`:''}
-    ${progressPanel()}
+      <div class="sync-progress" role="status" hidden></div>
+      ${warning?`<p class="error">${esc(warning)} Показаны данные от ${when(r.synced)}.</p>`:''}
+      ${progressPanel()}
+    </header>
     <div class="board-tools">
       <div class="segmented"><a href="${boardUrl(r.id,false)}" ${!showingBugs?'aria-current="page"':''}>${icon('board')}Задачи <b>${r.tasks.length}</b></a>
       <a href="${boardUrl(r.id,true,true)}" ${planfixMode?'aria-current="page"':''}>Баги Planfix <b>${pfCount}</b></a>

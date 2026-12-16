@@ -13,6 +13,7 @@ const paths={
   dot:'M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0',
   eye:'M2 12q10-16 20 0-10 16-20 0M15 12a3 3 0 1 1-6 0 3 3 0 0 1 6 0',
   reports:'M6 2h8l5 5v15H5V2zM14 2v6h5M9 12h6M9 16h5',
+  checks:'M3 6l2 2 4-5M12 6h9M3 16l2 2 4-5M12 16h9',
   test:'M9 5H5v16h14V5h-4 M9 3h6v4H9z M8 14l3 3 5-6',
   settings:'M3 7h7m4 0h7M3 17h11m4 0h3M10 4v6m8 4v6',
   down:'M6 9l6 6 6-6', close:'M6 6l12 12M6 18 18 6', up:'M12 20V4m-6 6 6-6 6 6',
@@ -49,7 +50,7 @@ const closeBtn=button('close','Закрыть','close','small-btn');
 const roleSelect=(role)=>`<label class="form">Роль<select name="role">${Object.entries(names).map(([k,v])=>`<option value="${k}" ${role===k?'selected':''}>${v}</option>`).join('')}</select></label>`;
 const pwd=(label,name='password',required=true)=>`<label class="form">${label}<input type="password" name="${name}" autocomplete="${name==='old'?'current':'new'}-password" minlength="10" maxlength="256" ${required?'required':''}></label>`;
 const msg='<div class="error" role="alert"></div>';
-let session, me, reports=[], people=[], invites=[], cases=[], active, staged, showTimer, sortKey='day', order=-1;
+let session, me, reports=[], people=[], invites=[], staged, showTimer;
 const byTask=task=>reports.find(r=>r.task===task);
 function toast(text){
   const el=$('#toast'); el.hidden=false; el.textContent=text;
@@ -95,58 +96,17 @@ function login(){
   ${msg}<button class="btn primary">Войти</button></form></div>`
 }
 function shell(tab,content){
-  const entries=[['board','Релизы','/#releases'],['reports','Отчёты','/#reports'],['test','Регресс','/#regression'],['settings','Настройки','/#settings']];
+  const context=tab==='board'?board?.id:location.hash.match(/^#checks\/(\d+)/)?.[1];
+  const release=session.releases?.find(r=>r.id===Number(context));
+  const suffix=release?'/'+release.id:'';
+  const task=tab==='board'&&release?location.hash.match(/^#(?:releases|bugs|pfbugs)\/\d+\/(\d+)/)?.[1]:null;
+  const entries=[['board','Релизы','/#releases'+suffix],['checks','Проверки','/#checks'+suffix+(task?'/'+task:'')],['settings','Настройки','/#settings']];
   app.innerHTML=`<header class="top"><div class="wrap">${brand}<nav aria-label="Разделы">${entries.map(([key,label,url])=>`<a ${key===tab?'aria-current="page"':''} href="${url}">${icon(key)}${label}</a>`).join('')}</nav>
   <button class="user" data-act="profile" aria-label="Профиль · ${esc(me.name)}" aria-expanded="false">${avatar(me.name)}<span class="label">${esc(me.name)}</span>${icon('down')}</button>
   </div></header><main class="wrap">${content}</main>`
 }
 const title=(text,count='',action='')=>`<div class="between title"><div class="section-name"><h1>${text}</h1>${count!==''?`<span class="count">${count}</span>`:''}</div>${action}</div>`;
-function select(id,label,options,symbol){
-  return `<label class="choose">${icon(symbol)}<span>${label}</span>${icon('down')}<select id="${id}" aria-label="${label}"><option value="">${label}</option>${Object.entries(options).map(([k,v])=>`<option value="${esc(k)}">${esc(v)}</option>`).join('')}</select></label>`
-}
 const search=label=>`<label class="field">${icon('search')}<input type="search" id="query" aria-label="${label}" placeholder="${label}"></label>`;
-function filters(redraw){
-  $('#query').oninput=redraw;
-  document.querySelectorAll('.choose select').forEach(el=>el.onchange=()=>{
-    el.parentElement.classList.toggle('on',!!el.value);
-    $('span',el.parentElement).textContent=el.selectedOptions[0].text;redraw()
-  })
-}
-const choices=values=>Object.fromEntries([...new Set(values)].map(a=>[a,a]));
-function catalog(){
-  const upload=me.role==='viewer'?'':`<button class="btn primary" data-act="upload">${icon('upload')}<span>Загрузить<span class="long"> отчёт</span></span></button>`;
-  shell('reports',title('Отчёты',reports.length,upload)+`<section class="panel">
-    <div class="tools">${search('Номер или название задачи')}
-    ${select('verdict','Все вердикты',verdicts,'filters')}
-    ${select('release','Все релизы',choices(reports.map(x=>x.release||'Без релиза')),'release')}
-    ${select('author','Все авторы',choices(reports.map(x=>x.author)),'user')}</div>
-    <div id="results"></div></section>`);
-  filters(drawReports);drawReports()
-}
-function drawReports(){
-  const q=$('#query').value.trim().toLowerCase().replace(/^.*\/task\/|^№\s*/,'');
-  const list=reports.filter(r=>(r.task+' '+r.title+' '+r.branch).toLowerCase().includes(q)
-    &&(!$('#verdict').value||r.verdict===$('#verdict').value)
-    &&(!$('#release').value||(r.release||'Без релиза')===$('#release').value)
-    &&(!$('#author').value||r.author===$('#author').value));
-  list.sort((a,b)=>order*String(a[sortKey]??'').localeCompare(String(b[sortKey]??''),'ru',{numeric:true}));
-  const rows=list.map(r=>`<tr data-open="${r.task}">
-    <td><div class="row task"><span class="doc">${icon('reports')}</span><div>
-    <a class="name" href="/reports/${r.task}">${esc(r.title)}</a>
-    <div class="meta">${pf(r.task)?`<a href="${pf(r.task)}" target="_blank" rel="noopener noreferrer" title="Открыть в Planfix">№${r.task}</a>`:esc(r.task)}
-    <i></i><button class="version" data-act="history" data-task="${r.task}" title="История версий">${icon('history')}v${r.version}</button></div></div></div></td>
-    <td class="release">${esc(r.release||'—')}</td><td class="status">${badge(r)}</td>
-    <td class="bugs"><span class="num ${!r.bugs?'zero':''}" title="Баги задачи · попутно ${r.side||0} · технических замечаний ${r.technical||0}">${r.bugs??'—'}</span></td>
-    <td class="hide-md"><div class="owner" title="${esc(r.author)}">${icon(r.uid?'user':'archive')}${esc(r.author)}</div></td>
-    <td class="day">${date(r.day)}</td>
-    <td><button class="small-btn" data-task="${r.task}" data-act="menu" aria-label="Действия с отчётом №${r.task}">${icon('more')}</button></td></tr>`).join('');
-  const heading=(key,label)=>`<button class="sort" data-act="sort" data-key="${key}">${label}${sortKey===key?icon(order>0?'asc':'desc'):''}</button>`;
-  const all=list.flatMap(r=>r.history);
-  $('#results').innerHTML=(rows?`<table class="reports"><thead><tr>
-    <th class="titlecol">${heading('title','Задача')}</th><th>Релиз Planfix</th><th>Вердикт QA</th><th>${heading('bugs','Баги')}</th><th class="hide-md">Загрузил</th><th>${heading('day','Проверка')}</th><th class="end"></th>
-    </tr></thead><tbody>${rows}</tbody></table>`:`<div class="empty">${icon('search')}<h3>${reports.length?'Ничего не найдено':'Здесь пока нет отчётов'}</h3>${reports.length?button('reset','Сбросить фильтры','','text-btn'):''}</div>`)+
-    `<div class="foot" aria-live="polite"><span>Показано ${list.length} из ${reports.length}</span><span>${icon('db')}Файлов с учётом версий · ${all.length}　 ${size(all.reduce((n,x)=>n+x.size,0))}</span></div>`
-}
 function historyPanel(r){
   modal('История отчёта',`<div><p class="muted">№${r.task}</p><h2>${esc(r.title)}</h2></div>
    <div class="between">${badge(r)}<span class="muted">${r.checks||0} критериев</span></div>
@@ -164,9 +124,9 @@ function viewer(){
   const [, ,task,v,rev]=location.pathname.split('/');
   const group=byTask(task);
   const r=group?.history.find(x=>(!v||v==='v'+x.version)&&(!rev||rev==='r'+x.rev));
-  if(!r){app.innerHTML=`<div class="empty"><h2>Отчёт не найден</h2><a href="/#reports">К отчётам</a></div>`;return}
+  if(!r){app.innerHTML=`<div class="empty"><h2>Отчёт не найден</h2><a href="/#checks/all">К проверкам</a></div>`;return}
   document.title='№'+task+' · v'+r.version+' · Yourgood QA';
-  app.innerHTML=`<div class="viewer"><div class="trail"><a class="btn" href="/#reports" aria-label="К отчётам">${icon('back')}<span>Отчёты</span></a>
+  app.innerHTML=`<div class="viewer"><div class="trail"><a class="btn" href="/#checks/all/${encodeURIComponent(task)}" aria-label="К проверкам">${icon('back')}<span>Проверки</span></a>
     <button class="version" data-act="history" data-task="${task}">${icon('history')}№${task} · v${r.version}${r.rev>1?' / '+r.rev:''}</button>
     <span class="current">${esc(group.title)}</span>
     <button data-act="copy" data-url="${link(r)}" class="btn" aria-label="Скопировать ссылку">${icon('link')}<span>Ссылка</span></button>
@@ -193,7 +153,7 @@ async function preview(file){
   const r=await api('preview',file,{'X-Report-Name':encodeURIComponent(file.name),'Content-Type':'application/octet-stream'});
   if(!dlg.open||!holder.isConnected){if(r.action!=='duplicate')await api('cancel',{token:r.token});return}
   staged=r;
-  const notes={new:'Первая публикация этой задачи в каталоге.',duplicate:'Этот файл уже есть в каталоге. Дубликат не будет создан.',revision:'Изменился файл той же версии. Предыдущая редакция останется в истории.',retest:'Этот файл создаст новую версию после ретеста.'};
+  const notes={new:'Первая публикация этой задачи в сервисе.',duplicate:'Этот файл уже есть в сервисе. Дубликат не будет создан.',revision:'Изменился файл той же версии. Предыдущая редакция останется в истории.',retest:'Этот файл создаст новую версию после ретеста.'};
   modal('Проверка отчёта',`<div><div class="muted">№${r.task} · v${r.version} · ${date(r.day)}</div><h2>${esc(r.title)}</h2></div>
   <div class="between">${badge(r)}<span class="muted">${r.bugs} по задаче · ${r.side} попутно</span></div>
   <dl><dt>Загружает</dt><dd>${esc(me.name)}</dd><dt>Ветка</dt><dd>${esc(r.branch||'—')}</dd><dt>Релиз</dt><dd>${esc(r.release||'—')}</dd></dl>
@@ -263,94 +223,299 @@ const plurals=new Intl.PluralRules('ru');
 function amount(n,one,few,many){
   return n+' '+({one,few}[plurals.select(n)]||many)
 }
-const checksCount=n=>amount(n,'проверка','проверки','проверок');
 const arrow=`<span class="disclosure">${icon('down')}</span>`;
-function caseRow(c,i){
-  return `<details class="case">
-    <summary><span class="case-index">${i+1}</span><span>${esc(c.title)}</span>${arrow}</summary>
-    <div class="case-body">
-      <p class="muted">${esc([c.id,c.kind].filter(Boolean).join(' · '))}</p>
-      ${c.pre?`<h3>Предусловия</h3><p>${esc(c.pre)}</p>`:''}
-      <h3>Действия</h3><p>${esc(c.actions)}</p>
-      <h3>Ожидаемый результат</h3><p>${esc(c.expected)}</p>
+// One read-only workspace for a release snapshot, published reports and imported scenarios.
+const platformNames={pc:'ПК',mobile:'Мобильный веб',a14:'Android 14',a16:'Android 16'};
+const platformLabel=id=>Object.hasOwn(platformNames,id)?platformNames[id]:id;
+const reviewKey=(c,platform)=>JSON.stringify([String(c.task),c.release,c.id,platform]);
+function focusReason(t){
+  const n=openBugs(pfIssues(t));
+  if(t.readiness==='reopened')return [0,'Вернулась в работу','red'];
+  if(t.readiness==='unknown')return [1,'Нет данных Planfix','amber'];
+  if(n)return [2,'Открыто багов · '+n,'red'];
+  if(t.readiness==='untested')return [3,'Без тестов','amber'];
+  if(t.readiness==='ready')return [5,'Готова','green'];
+  return [4,'Чек-лист · '+t.completed+'/'+t.total,''];
+}
+function checkTasks(snapshot,scenarios){
+  const items=new Map();
+  const make=(id,name,report,task)=>({id,name,report,task,steps:[],reason:task?focusReason(task):[0,report?.release||'Без релиза','']});
+  for(const t of snapshot?.tasks||[])items.set(t.id,make(t.id,t.name,t.report,t));
+  if(!snapshot)for(const r of reports)items.set(r.task,make(r.task,r.title,r));
+  for(const c of scenarios){
+    const id=String(c.task);
+    if(snapshot&&(!items.has(id)||String(c.release||'').trim().toLowerCase()!==snapshot.tag.toLowerCase()))continue;
+    if(!items.has(id))items.set(id,make(id,c.taskTitle,null));
+    const item=items.get(id);
+    if(!item.report&&!snapshot&&!item.steps.length)item.reason[1]=c.release||'Без релиза';
+    item.steps.push({...c,platforms:Array.isArray(c.platforms)?c.platforms:[]});
+  }
+  return [...items.values()].sort((a,b)=>a.reason[0]-b.reason[0]||
+    openBugs(pfIssues(b.task||{}))-openBugs(pfIssues(a.task||{}))||b.steps.length-a.steps.length);
+}
+async function checksPage(nav){
+  const [,scope,requested]=location.hash.match(/^#checks(?:\/(all|[1-9]\d{0,9})(?:\/([\w.-]{1,64}))?)?$/)||[];
+  const releases=session.releases||[];
+  const archive=scope==='all'||['#reports','#regression'].includes(location.hash);
+  const rid=archive?null:Number(scope)||session.preferences?.pinned||releases[0]?.id;
+  const [groups,scenarios,snapshot]=await Promise.all([api('reports'),api('cases'),rid?api('board/'+rid):null]);
+  if(nav!==navigation)return;
+  reports=groups;
+  const items=checkTasks(snapshot,scenarios);
+  const current=rid||'all';
+  const options=releases.map(r=>`<option value="${r.id}" ${r.id===rid?'selected':''}>${esc(r.tag)}</option>`).join('');
+  document.title='Проверки · '+(snapshot?snapshot.tag+' · ':'')+'Yourgood QA';
+  shell('checks',`<div class="checks">
+    <div class="check-head">
+      <h1>Проверки</h1>
+      <label class="tag-picker">${icon(snapshot?'release':'archive')}${esc(snapshot?.tag||'Все материалы')}${icon('down')}
+        <select id="check-release" aria-label="Релиз или все материалы">${options}<option value="all" ${!rid?'selected':''}>Все материалы</option></select>
+      </label>
+      <span class="muted">${snapshot?'Planfix · '+when(snapshot.synced):'Все отчёты и сценарии, включая материалы без релиза'}</span>
+      <button class="repeat-list" hidden>${icon('history')}К повтору <b></b></button>
+      ${editable()?button('upload','Загрузить отчёт','upload','btn primary'):''}
     </div>
-  </details>`
-}
-function taskGroup(items){
-  const c=items[0];
-  return `<details class="reg-task">
-    <summary>${arrow}<span class="task-heading"><span class="task-id">№${esc(c.task)}</span> ${esc(c.taskTitle)}</span>
-      <span class="reg-total">${checksCount(items.length)}</span>
-      <a class="report-link" href="/reports/${encodeURIComponent(c.task)}" target="_blank" rel="noopener" aria-label="Отчёт по задаче №${esc(c.task)}">Отчёт ${icon('out')}</a>
-    </summary>
-    <div class="case-list">${items.map(caseRow).join('')}</div>
-  </details>`
-}
-function regression(){
-  const byRelease=new Map();
-  for(const c of cases){
-    const release=String(c.release??'').trim(), task=String(c.task);
-    if(!byRelease.has(release))byRelease.set(release,{release,tasks:new Map(),total:0});
-    const group=byRelease.get(release);
-    if(!group.tasks.has(task))group.tasks.set(task,[]);
-    group.tasks.get(task).push(c);
-    group.total++
+    ${snapshot?.error?`<p class="error">${esc(snapshot.error)} Показаны сохранённые данные.</p>`:''}
+    <div class="check-grid">
+      <aside class="panel check-index">
+        <div class="index-head">
+          <div class="between"><h2>Задачи <span id="matches"></span></h2>${snapshot?`<a href="#releases/${rid}">К доске ${icon('board')}</a>`:''}</div>
+          ${search('Номер, задача или автор')}
+          <div class="index-tabs" aria-label="Материалы">
+            <button data-scope="all">Все</button><button data-scope="reports">С отчётом</button><button data-scope="cases">Со сценариями</button>
+          </div>
+        </div>
+        <div id="check-list"></div>
+        ${snapshot?`<a class="all-checks" href="#checks/all">${icon('archive')}Все материалы ${icon('next')}</a>`:''}
+      </aside>
+      <div id="check-detail"></div>
+    </div></div>`);
+  $('#check-release').onchange=e=>location.hash='#checks/'+e.target.value;
+  const index=$('#check-list'),detail=$('#check-detail'),grid=$('.check-grid');
+  let filter=location.hash==='#reports'?'reports':location.hash==='#regression'?'cases':'all';
+  let selected=items.find(item=>item.id===requested);
+  if(selected)grid.classList.add('reading');
+  const storageKey='qa.review.v1.'+me.id;
+  let marks=new Map();
+  try{marks=new Map(JSON.parse(sessionStorage.getItem(storageKey)||'[]'))}catch{}
+  const repeatButton=$('.repeat-list');
+  function showRepeats(){
+    if(!editable())return;
+    const rows=[];
+    for(const item of items)for(const c of item.steps)for(const platform of ['',...c.platforms]){
+      if(marks.get(reviewKey(c,platform))==='repeat')rows.push({item,c,platform})
+    }
+    repeatButton.hidden=!rows.length;
+    $('b',repeatButton).textContent=rows.length;
+    repeatButton.onclick=()=>{
+      const label=({item,c,platform})=>['№'+item.id,c.release,platformLabel(platform)||'Все платформы',c.id].filter(Boolean).join(' · ');
+      modal('К повтору · '+rows.length,`<p class="muted">Ваши отметки по всем задачам ${snapshot?'релиза '+esc(snapshot.tag):'из всех материалов'} в этой вкладке.</p>
+        <button class="btn copy-repeat">${icon('reports')}Скопировать список</button>
+        <div class="repeat-rows">${rows.map((row,i)=>`<button data-jump="${i}"><span class="muted">${esc(label(row))}</span>
+          <strong>${esc(row.c.title)}</strong></button>`).join('')}</div>`,true);
+      $('.copy-repeat',dlg).onclick=async()=>{
+        const text=rows.map(row=>label(row)+' · '+row.c.title).join('\n');
+        try{await navigator.clipboard.writeText(text);toast('Список скопирован')}
+        catch{modal('К повтору',`<textarea readonly rows="8">${esc(text)}</textarea>`);$('textarea',dlg).select()}
+      };
+      $('.repeat-rows',dlg).onclick=e=>{
+        const b=e.target.closest('[data-jump]');
+        if(!b)return;
+        const row=rows[Number(b.dataset.jump)];
+        dlg.close();filter='all';$('#query').value='';
+        selected=row.item;
+        drawList(row);
+        openSelected()
+      }
+    }
   }
-  const groups=[...byRelease.values()].sort((a,b)=>b.release.localeCompare(a.release,'ru',{numeric:true}));
-  const options=Object.fromEntries(groups.map(({release},i)=>[String(i),release||'Без релиза']));
-  const filter=groups.length?select('reg-release','Все релизы',options,'release'):'';
-  const sections=groups.map(({release,tasks,total},i)=>`
-    <details class="panel reg-release" ${i===0?'open':''}>
-      <summary>
-        <span class="reg-icon">${icon('release')}</span>
-        <span class="reg-heading">${release?'Релиз '+esc(release):'Без релиза'}</span>
-        <span class="reg-total">${amount(tasks.size,'задача','задачи','задач')} · ${checksCount(total)}</span>
-        ${arrow}
-      </summary>
-      ${[...tasks.values()].map(taskGroup).join('')}
-    </details>`).join('');
-  shell('test',`<div class="regression">${title('Регресс','',filter)}
-    <div class="reg-groups">${sections||'<div class="panel empty">Пока нет проверок для регресса</div>'}</div>
-  </div>`);
-  const picker=$('#reg-release');
-  if(!picker)return;
-  picker.onchange=()=>{
-    picker.parentElement.classList.toggle('on',!!picker.value);
-    $('span',picker.parentElement).textContent=picker.selectedOptions[0].text;
-    document.querySelectorAll('.reg-release').forEach((el,i)=>{
-      el.hidden=picker.value!==''&&picker.value!==String(i);
-      if(picker.value===String(i))el.open=true
-    })
+  function saveMarks(){
+    try{sessionStorage.setItem(storageKey,JSON.stringify([...marks]))}catch{toast('Отметки сохранятся до ухода со страницы')}
+    showRepeats()
   }
+  function drawList(focus){
+    const q=$('#query').value.trim().toLowerCase().replace(/^.*\/task\/|^[№#]\s*/,'');
+    const found=items.filter(item=>{
+      if(filter==='reports'&&!item.report||filter==='cases'&&!item.steps.length)return false;
+      const r=item.report;
+      return !q||[item.id,item.name,r?.title,r?.release,r?.author,r?.branch].join(' ').toLowerCase().includes(q);
+    });
+    for(const b of document.querySelectorAll('[data-scope]'))b.setAttribute('aria-pressed',String(b.dataset.scope===filter));
+    $('#matches').textContent=found.length;
+    index.innerHTML=found.map(({id,name,reason,steps,report})=>`<button class="check-item" data-id="${esc(id)}">
+      <span class="index-caption"><span>№${esc(id)}</span><span class="reason ${reason[2]}">${esc(reason[1])}</span></span>
+      <strong>${esc(name)}</strong>
+      ${steps.length||report?`<span class="index-caption sources">${steps.length?`${icon('list')}${amount(steps.length,'сценарий','сценария','сценариев')}`:''}${report?`${icon('reports')}v${report.version}`:''}</span>`:''}
+      </button>`).join('')||`<p class="index-empty">${items.length?'Нет совпадений':'Пока нет задач'}${q||filter!=='all'?'<button class="text-btn" data-clear>Сбросить</button>':''}</p>`;
+    activate(found.includes(selected)?selected:found[0],focus);
+  }
+  function activate(item,focus){
+    for(const b of index.querySelectorAll('.check-item'))b.setAttribute('aria-pressed',String(b.dataset.id===item?.id));
+    if(!focus&&item&&item===selected&&$('.check-overview',detail))return;
+    selected=item;
+    detail.innerHTML='';
+    if(!item){
+      grid.classList.remove('reading');
+      detail.innerHTML=`<div class="panel empty">${icon('search')}<h2>${items.length?'Нет подходящих задач':'Здесь появятся проверки'}</h2>
+        ${snapshot?'<a href="#checks/all">Смотреть материалы всех релизов</a>':editable()?'<p class="muted">Загрузите отчёт или подключите релиз в настройках.</p>':''}</div>`;
+      return
+    }
+    const {id,name,report:r,task:t,steps}=item;
+    const group=byTask(id);
+    const historyLink=group?`<button class="version" data-act="history" data-task="${esc(id)}">${icon('history')}История · ${group.history.length}</button>`:'';
+    const bugs=t?openBugs(pfIssues(t)):0;
+    detail.innerHTML=`<button class="text-btn check-back">${icon('back')}К списку задач</button>
+      <section class="panel check-overview">
+        <div class="check-meta"><span>№${esc(id)}</span>${t?`<a href="#releases/${rid}/${id}">Карточка задачи ${icon('next')}</a>`:''}${pfButton(id,'Planfix')}</div>
+        <h2>${esc(name)}</h2>
+        ${t?`<details class="source-checks" ${steps.length?'':'open'}>
+          <summary>${icon('test')}Чек-лист Planfix <b>${t.readiness==='unknown'?'Нет данных':t.total?t.completed+' из '+t.total:'Без тестов'}</b>
+            ${t.readiness==='reopened'?'<span class="pf-open">Вернулась в работу</span>':''}
+            ${bugs?`<span class="pf-open">${icon('bug')}Открыто · ${bugs}</span>`:''}${arrow}</summary>
+          <div class="source-tree">Загружаем пункты…</div></details>`:''}
+        <div class="evidence">
+          ${icon('reports')}${r?`<strong>Отчёт v${r.version}</strong>${badge(r)}<span>${esc([!t&&r.release,date(r.day),r.author].filter(Boolean).join(' · '))}</span>
+          ${historyLink}<a class="btn" target="_blank" rel="noopener" href="${link(r)}">Открыть отчёт ${icon('out')}</a>`:
+          `<span>${group?'В этом релизе нет отчёта':'Отчёт пока не загружен'}</span>${historyLink}`}
+        </div>
+      </section><div id="run"></div>`;
+    $('.check-back').onclick=()=>{
+      grid.classList.remove('reading');
+      history.replaceState(null,'','#checks/'+current);
+      window.scrollTo(0,0);$('.check-item[aria-pressed=true]')?.focus()
+    };
+    if(t){
+      const box=$('.source-checks'),tree=$('.source-tree');
+      let loaded=false;
+      const show=async()=>{
+        if(!box.open||loaded)return;
+        loaded=true;
+        try{
+          const data=await api('board/'+rid+'/'+id);
+          const task=data.tasks[0];
+          if(!tree.isConnected)return;
+          if(task.updated!==t.updated){tree.textContent='Данные изменились. Обновите страницу.';return}
+          tree.innerHTML=task.readiness==='unknown'?'Обновите данные на доске релиза.':task.checklist?.length?
+            planfixRows(task.checklist):'В Planfix нет пунктов для этой задачи.'
+        }catch(e){loaded=false;tree.textContent=e.message}
+      };
+      box.ontoggle=show;show()
+    }
+    scenarioRunner(item,marks,saveMarks,focus)
+  }
+  function openSelected(){
+    grid.classList.add('reading');
+    history.replaceState(null,'','#checks/'+current+'/'+encodeURIComponent(selected.id));
+    index.querySelector('[aria-pressed=true]')?.scrollIntoView({block:'nearest'});
+    window.scrollTo(0,0)
+  }
+  $('#query').oninput=()=>drawList();
+  $('.index-tabs').onclick=e=>{
+    const b=e.target.closest('[data-scope]');
+    if(b){filter=b.dataset.scope;drawList()}
+  };
+  index.onclick=e=>{
+    if(e.target.closest('[data-clear]')){filter='all';$('#query').value='';drawList();return}
+    const b=e.target.closest('.check-item');
+    if(!b)return;
+    const item=items.find(i=>i.id===b.dataset.id);
+    if(item!==selected)activate(item);
+    openSelected()
+  };
+  showRepeats();
+  drawList();
+  index.querySelector('[aria-pressed=true]')?.scrollIntoView({block:'nearest'});
+  window.scrollTo(0,0)
 }
-function openMenu(b,r){
+function scenarioRunner(item,marks,saveMarks,focus){
+  const host=$('#run'),steps=item.steps;
+  if(!steps.length){
+    host.innerHTML=`<div class="no-steps">${icon('list')}Для этой задачи нет импортированных сценариев.</div>`;
+    return
+  }
+  const devices=[...new Set(steps.flatMap(c=>c.platforms||[]))];
+  let platform=focus?.platform||'',mode='all',current=focus?.c;
+  const key=c=>reviewKey(c,platform);
+  const mark=c=>marks.get(key(c));
+  const subset=list=>list.filter(c=>mode==='all'||(mode==='smoke'?c.smoke:mark(c)==='repeat'));
+  function draw(){
+    const eligible=steps.filter(c=>!platform||c.platforms?.includes(platform));
+    const repeat=eligible.filter(c=>mark(c)==='repeat');
+    if(mode==='repeat'&&!repeat.length)mode='all';
+    const list=subset(eligible);
+    if(!list.includes(current))current=list.find(c=>!mark(c))||list[0];
+    const i=list.indexOf(current),c=current,done=list.filter(s=>mark(s)==='ok').length;
+    const tab=(id,label,n)=>`<button data-mode="${id}" aria-pressed="${mode===id}" ${!n?'disabled':''}>${label} <b>${n}</b></button>`;
+    const note=editable()?`<div class="run-note">${icon('user')}Отметки для «${esc(platformLabel(platform)||'Все платформы')}» действуют только в этой вкладке и не влияют на готовность релиза.</div>`:'';
+    host.innerHTML=`<section class="panel run-panel">
+      <div class="run-tools"><h2>Сценарии</h2>
+        <div class="index-tabs">${tab('all','Все',eligible.length)}${tab('smoke','Смоук',eligible.filter(s=>s.smoke).length)}
+          ${editable()?tab('repeat','К повтору',repeat.length):''}</div>
+        <select aria-label="Платформа" id="device"><option value="">Все платформы</option>
+          ${devices.map(p=>`<option value="${esc(p)}" ${p===platform?'selected':''}>${esc(platformLabel(p))}</option>`).join('')}</select>
+      </div>
+      ${c?`<div class="step-picker">
+        <button class="small-btn" aria-label="Предыдущий сценарий" data-step="-1" ${i===0?'disabled':''}>${icon('back')}</button>
+        <span>${i+1} из ${list.length}</span>
+        <label><strong>${esc(c.title)}</strong>${icon('down')}
+          <select id="scenario" aria-label="Выбрать сценарий">${list.map((s,j)=>`<option value="${j}" ${j===i?'selected':''}>${j+1}. ${esc(s.title)}${mark(s)==='repeat'?' · К повтору':mark(s)==='ok'?' · Проверено':''}</option>`).join('')}</select>
+        </label>
+        <button class="small-btn" aria-label="Следующий сценарий" data-step="1" ${i===list.length-1?'disabled':''}>${icon('next')}</button>
+      </div>
+      <div class="step-body" aria-live="polite">
+        <div class="step-meta">${esc([c.id,c.kind,c.smoke&&'Смоук',!item.task&&(c.release||'Без релиза'),(c.platforms||[]).map(platformLabel).join(', ')].filter(Boolean).join(' · '))}</div>
+        ${c.pre?`<h3>Предусловия</h3><p>${esc(c.pre)}</p>`:''}
+        <h3>Действия</h3><p>${esc(c.actions||'Не указаны')}</p>
+        <div class="expected"><h3>${icon('ok')}Ожидаемый результат</h3><p>${esc(c.expected||'Не указан')}</p></div>
+      </div>
+      ${editable()?`<div class="mark-tools">
+        <span>Проверено <b>${done} из ${list.length}</b></span>
+        <button class="btn flag" data-mark="repeat" aria-pressed="${mark(c)==='repeat'}">${icon('history')}К повтору</button>
+        <button class="btn primary" data-mark="ok" aria-pressed="${mark(c)==='ok'}">${icon('ok')}${mark(c)==='ok'?'Снять отметку':'Проверено'}</button>
+      </div>`:''}`:'<p class="index-empty">Для этой платформы нет сценариев смоук-теста.</p>'}
+    </section>${note}`;
+    $('#device').onchange=e=>{platform=e.target.value;current=null;mode='all';draw()};
+    if(c)$('#scenario').onchange=e=>{current=list[Number(e.target.value)];draw()};
+    host.onclick=async e=>{
+      const b=e.target.closest('button');
+      if(!b||b.disabled)return;
+      if(b.dataset.mode){mode=b.dataset.mode;current=null}
+      else if(b.dataset.step)current=list[i+Number(b.dataset.step)];
+      else if(editable()&&b.dataset.mark){
+        if(mark(c)===b.dataset.mark)marks.delete(key(c));
+        else{
+          marks.set(key(c),b.dataset.mark);
+          current=[...list.slice(i+1),...list.slice(0,i)].find(s=>!mark(s))||c
+        }
+        saveMarks()
+      }else return;
+      draw();
+      const next=['step','mode','mark'].find(k=>b.dataset[k]);
+      if(next)$(`[data-${next}="${b.dataset[next]}"]`,host)?.focus({preventScroll:true});
+      if(host.getBoundingClientRect().top<0)host.scrollIntoView({block:'start'})
+    }
+  }
+  draw()
+}
+function openMenu(b){
   const menu=document.createElement('div');menu.className='menu';
-  active=r;
-  menu.innerHTML=r?`<a href="/reports/${r.task}">${icon('reports')}Открыть отчёт</a>${button('history','История версий','history','')}
-  ${button('copy','Скопировать ссылку','link','')}<a href="/file/${r.id}/download">${icon('download')}Скачать HTML</a>
-  ${pf(r.task)?`<a href="${pf(r.task)}" target="_blank" rel="noopener noreferrer">${icon('out')}Открыть Planfix</a>`:''}`:
-  `<a href="/#settings">${icon('settings')}Настройки</a>${button('password',session.setup?'Задать пароль':'Сменить пароль','user','')}${!session.setup?button('logout','Выйти','logout',''):''}`;
+  menu.innerHTML=`<a href="/#settings">${icon('settings')}Настройки</a>${button('password',session.setup?'Задать пароль':'Сменить пароль','user','')}${!session.setup?button('logout','Выйти','logout',''):''}`;
   document.body.append(menu);
-  if(!r)b.setAttribute('aria-expanded','true');
+  b.setAttribute('aria-expanded','true');
   const rect=b.getBoundingClientRect();
   menu.style.right=Math.max(10,innerWidth-rect.right)+'px';
   menu.style.top=Math.max(6,Math.min(innerHeight-menu.offsetHeight-8,rect.bottom+4))+'px'
 }
 async function act(b){
-  const type=b.dataset.act, r=byTask(b.dataset.task)||active;
+  const type=b.dataset.act;
   if(type.startsWith('qa-'))return boardAction(b);
   if(type==='close')dlg.close();
   if(type==='profile')openMenu(b);
-  if(type==='menu')openMenu(b,r);
-  if(type==='history')historyPanel(r);
+  if(type==='history')historyPanel(byTask(b.dataset.task));
   if(type==='upload')showUpload();
-  if(type==='sort'){
-    order=sortKey===b.dataset.key?-order:1;sortKey=b.dataset.key;drawReports()
-  }
-  if(type==='reset')catalog();
   if(type==='copy'||type==='copy-site'){
     const site=type==='copy-site';
-    const url=sharedLink(site?'/':b.dataset.url||'/reports/'+r.task);
+    const url=sharedLink(site?'/':b.dataset.url);
     try{await navigator.clipboard.writeText(url);if(dlg.open){b.innerHTML=icon('ok');setTimeout(()=>b.innerHTML=icon('link'),1800)}else toast(site?'Адрес сервиса скопирован':'Ссылка скопирована')}
     catch{modal(site?'Адрес сервиса':'Ссылка на отчёт',`<input readonly value="${esc(url)}">`);$('input',dlg).select()}
   }
@@ -361,7 +526,7 @@ async function act(b){
       staged=null;dlg.close();await route();toast('Отчёт опубликован')
     }finally{b.disabled=false}
   }
-  if(type==='logout'){await api('logout',{});login()}
+  if(type==='logout'){await api('logout',{});try{sessionStorage.removeItem('qa.review.v1.'+me.id)}catch{}login()}
   if(type==='password')modal('Пароль учётной записи',`<form id="pwd" class="stack"><p>Логин <b>${esc(me.login)}</b></p>
     ${session.setup?'':pwd('Текущий пароль','old')}${pwd('Новый пароль от 10 символов')}${pwd('Повторите пароль','confirm')}
     ${msg}<button class="btn primary">Сохранить пароль</button></form>`);
@@ -375,13 +540,9 @@ async function act(b){
 }
 document.addEventListener('click',e=>{
   const b=e.target.closest('[data-act]');
-  const menu=$('.menu'), again=menu&&b&&(b.dataset.act==='profile'&&!active||b.dataset.task===active?.task&&b.dataset.act==='menu');
+  const again=$('.menu')&&b?.dataset.act==='profile';
   dismissMenu();
   if(b&&!again)act(b).catch(error);
-  if(!e.target.closest('button,a,select,input')){
-    const row=e.target.closest('[data-open]');
-    if(row)location.href='/reports/'+row.dataset.open
-  }
 });
 document.addEventListener('keydown',e=>{if(e.key==='Escape')dismissMenu()});
 window.addEventListener('resize',dismissMenu);
@@ -433,16 +594,14 @@ async function route(){
         invites=me.role==='admin'?await api('invitations'):[];
         document.title='Настройки · Yourgood QA';settings();watchRefresh(session.sync);return
       }
-      if(location.hash==='#regression'){
-        cases=await api('cases');document.title='Регресс · Yourgood QA';regression();return
-      }
       if(location.hash.startsWith('#releases')||location.hash.startsWith('#bugs')||location.hash.startsWith('#pfbugs')||
          (!location.hash && (session.releases?.length||session.connected))){
         await releasePage(nav);return
       }
-      reports=await api('reports');document.title='Отчёты · Yourgood QA';catalog()
+      await checksPage(nav)
     }else{
-      reports=await api('reports');viewer()
+      const result=await api('reports');if(nav!==navigation)return;
+      reports=result;viewer()
     }
   }catch(e){
     if(nav===navigation&&!$('#login'))app.innerHTML=`<div class="empty"><h2>Не удалось открыть страницу</h2><p>${esc(e.message)}</p><a href="/">На главную</a></div>`

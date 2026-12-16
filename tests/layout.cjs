@@ -52,7 +52,7 @@ async function run() {
             if(innerWidth<=900&&sizes.some(s=>s.height>42))result.push('tall folded row');
             if(folded.some(l=>l.scrollWidth>l.clientWidth+1||l.scrollHeight>l.clientHeight+1))result.push('folded overflow');
           }
-          for(const el of document.querySelectorAll('header,nav,nav a,.columns,.stack,.box,.profile,.userline,.panel,.tools,.btn,.trail,dialog,.history,.case,.menu,.reports tr,.account')) {
+          for(const el of document.querySelectorAll('header,nav,nav a,.columns,.stack,.box,.profile,.userline,.panel,.btn,.trail,dialog,.history,.check-item,.run-tools,.step-picker,.release-summary,.summary-qa,.menu,.account')) {
             if(!el.getClientRects().length) continue;
             const box = el.getBoundingClientRect();
             if(box.left < -1 || box.right > right+1 || el.scrollWidth>el.clientWidth+1)
@@ -86,52 +86,35 @@ async function run() {
     await page.locator('.profile').waitFor();
     assert.equal(await page.locator('.people').count(),0);
     await check('member');
-    await visit('/','.reports');
-    await check('catalog');
+    const writes=[];
+    page.on('request',req=>{if(req.method()!=='GET')writes.push(req.method()+' '+req.url())});
+    await visit('/','.check-item');
+    assert.deepEqual(await page.locator('nav a').allTextContents(),['Релизы','Проверки','Настройки']);
+    await check('materials');
     await page.locator('[data-act=upload]').click();
     await check('upload',[320,360,600,768,1366]);
     await page.keyboard.press('Escape');
     await page.locator('[data-act=history]').click();
     await check('history',[320,360,600,768,1366]);
+    assert.equal(await page.locator('.history a.name').getAttribute('href'),'/reports/100001/v1/r1');
     await page.keyboard.press('Escape');
     data.cases=[
       {...scenario,release:'v3.9.0'},
       {...scenario,release:'v3.34.0',taskTitle:'Первая задача',pre:'Открыть документ'},
       {...scenario,release:'v3.34.0',task:'100002',taskTitle:'Вторая задача',id:'reg-2'},
-      {...scenario,release:'v3.34.0',id:'reg-3',title:'Длинное название без пробелов '+'Я'.repeat(70)},
+      {...scenario,release:'v3.34.0',id:'reg-3',title:'Длинное название без пробелов '+'Я'.repeat(70),smoke:false,platforms:['pc']},
       {...scenario,release:null,id:'reg-4'}
     ];
-    await visit('/#regression','.reg-task');
-    const select=page.locator('#reg-release');
-    const group=page.locator('.reg-release').first();
-    const task=group.locator('.reg-task').first();
-    assert.equal(await page.locator('main input,main select').count(),1);
-    assert.deepEqual(await select.locator('option').allTextContents(),['Все релизы','v3.34.0','v3.9.0','Без релиза']);
-    assert.equal(await group.locator('.reg-task').count(),2);
-    assert.equal(await task.locator('.case').count(),2);
-    assert.equal(await page.locator('.case:visible').count(),0);
-    assert.equal(await task.locator('.report-link').getAttribute('href'),'/reports/100001');
-    await check('regression');
-    await task.locator('summary').first().click();
-    await task.locator('.case summary').first().click();
-    assert.equal(await task.locator('.case-body:visible').count(),1);
-    await check('checks');
-    await select.selectOption({label:'v3.9.0'});
-    assert.equal(await page.locator('.reg-release:visible').count(),1);
-    assert.equal(await page.locator('.reg-task:visible').count(),1);
-    assert.equal(await page.locator('.reg-heading:visible').innerText(),'Релиз v3.9.0');
-    await select.selectOption({label:'Без релиза'});
-    assert.equal(await page.locator('.reg-heading:visible').innerText(),'Без релиза');
-    await select.selectOption({label:'Все релизы'});
-    assert.equal(await page.locator('.reg-release:visible').count(),3);
-    assert.equal(await task.locator('.case-body:visible').count(),1);
-    await group.locator('summary').first().click();
-    await select.selectOption({label:'v3.34.0'});
-    assert.equal(await page.locator('.reg-task:visible').count(),2);
-    data.cases=[];
-    await page.reload();
-    await page.locator('.regression .empty').waitFor();
-    assert.equal(await page.locator('.reg-release').count(),0);
+    await visit('/#regression','[data-scope=cases][aria-pressed=true]');
+    assert.equal(await page.locator('.check-item').count(),2);
+    assert.equal(await page.locator('#scenario option').count(),4);
+    await visit('/#reports','[data-scope=reports][aria-pressed=true]');
+    assert.equal(await page.locator('.check-item').count(),1);
+    await page.locator('#query').fill('нет совпадений');
+    await page.locator('[data-clear]').click();
+    assert.equal(await page.locator('.check-item').count(),2);
+    await page.locator('#query').fill('импорт');
+    assert.equal(await page.locator('.check-item').count(),1);
     await visit('/reports/100001','.viewer');
     await check('viewer');
     data.me.user=owner;
@@ -152,6 +135,8 @@ async function run() {
       assert.equal(await lanes.locator('.lane:not(.folded)').count(),count);
       for(const width of [1280,1366,1440,1536,1707,1920]){
         await page.setViewportSize({width,height:900});
+        const head=await page.locator('.release-summary').boundingBox();
+        assert.ok(head.y+head.height<=175,'Compact desktop release header at '+width+'px');
         const overflow=await lanes.evaluate(el=>el.scrollWidth-el.clientWidth);
         assert.equal(overflow,0,count+' open columns at '+width+'px');
       }
@@ -165,6 +150,62 @@ async function run() {
       planfixIssues:[{...pfBug,status:'Завершенная',done:true}]}]};
     data['board/22/100001']={...board,tasks:[entry]};
     data['board/22/100003']={...board,tasks:[returned]};
+    data['board/21/100001']={...data['board/21']};
+    await visit('/#checks/22','.source-tree .pf-item');
+    assert.equal(await page.locator('.check-item').first().getAttribute('data-id'),returned.id);
+    assert.equal(await page.locator('.source-tree .pf-item').count(),3);
+    assert.equal(await page.locator('.no-steps').count(),1);
+    await check('checks-list');
+    await page.locator('[data-scope=cases]').click();
+    assert.equal(await page.locator('.check-item').count(),2);
+    await page.locator('[data-id="100001"]').click();
+    assert.equal(await page.locator('#scenario option').count(),2,'Only matching task and release');
+    assert.equal(await page.locator('.evidence a').getAttribute('href'),'/reports/100001/v1/r1');
+    assert.ok((await page.locator('.step-body').innerText()).includes('Открыть документ'));
+    await page.locator('[data-mode=smoke]').click();
+    assert.equal(await page.locator('#scenario option').count(),1);
+    await page.locator('[data-mark=repeat]').click();
+    await page.locator('[data-mode=all]').click();
+    assert.equal(await page.locator('#scenario').inputValue(),'1');
+    await check('checks-step');
+    await page.locator('[data-mark=ok]').click();
+    await page.locator('#device').selectOption('mobile');
+    assert.equal(await page.locator('[data-mode=repeat] b').innerText(),'0');
+    await page.locator('[data-mark=ok]').click();
+    await page.locator('#device').selectOption('');
+    assert.equal(await page.locator('[data-mode=repeat] b').innerText(),'1');
+    await page.locator('[data-id="100002"]').click();
+    await page.locator('#device').selectOption('mobile');
+    await page.locator('[data-mark=repeat]').click();
+    await page.locator('.repeat-list').click();
+    assert.equal(await page.locator('.repeat-rows button').count(),2);
+    await check('repeat',[320,390,768,1366]);
+    await page.locator('.repeat-rows button').filter({hasText:'100001'}).click();
+    assert.equal(await page.locator('#scenario').inputValue(),'0');
+    assert.equal(await page.locator('#device').inputValue(),'');
+    await page.reload();
+    await page.locator('[data-mode=repeat]').click();
+    assert.equal(await page.locator('#scenario option').count(),1);
+    assert.equal(await page.locator('[data-mark=repeat]').getAttribute('aria-pressed'),'true');
+    await page.locator('[data-mark=ok]').click();
+    assert.equal(await page.locator('[data-mode=repeat] b').innerText(),'0');
+    await page.setViewportSize({width:390,height:840});
+    await page.locator('.check-back').click();
+    assert.equal(await page.locator('#check-detail').isVisible(),false);
+    await page.locator('[data-id="100001"]').click();
+    assert.equal(await page.locator('#check-list').isVisible(),false);
+    await page.setViewportSize({width:1366,height:768});
+    await page.locator('#check-release').selectOption('21');
+    await page.locator('a[href="#releases/21/100001"]').waitFor();
+    assert.equal(await page.locator('#scenario').count(),0);
+    assert.equal(await page.locator('.repeat-list').isVisible(),false);
+    assert.equal(await page.locator('.evidence a').count(),0);
+    data.me.user=sample;
+    await visit('/#checks/22/100001','#scenario');
+    assert.equal(await page.locator('[data-act=upload],[data-mark],[data-act=qa-sync]').count(),0);
+    assert.equal(await page.locator('.repeat-list').isVisible(),false);
+    assert.deepEqual(writes,[],'Monitoring and personal marks are read-only');
+    data.me.user=owner;
     await visit('/','.lanes');
     await check('board');
     assert.equal(await page.locator('.ticket button,[draggable=true]').count(),0);
