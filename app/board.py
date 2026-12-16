@@ -169,6 +169,6 @@ def build(db, rid, only=None):
         tasks.append(item)
     result = dict(tasks=tasks,synced=r['synced'],error=r['error'],tag=r['tag'],status=r['status'],id=rid)
     if not only:
-        result['regression'] = regression.summary(db,result)
+        result['regression'] = regression.summary(db,result,records)
         result['columns'] = dict(tasks=sorted(task_statuses),bugs=sorted(bug_statuses))
     return result

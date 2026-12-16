@@ -42,6 +42,116 @@ class MarkdownTests(unittest.TestCase):
         self.assertIn('text/markdown',self.c.headers['Content-Type'])
         return text,{**MD,'HTTP_IF_MATCH':self.c.headers['ETag']}
 
+    def test_incidental_findings_stay_in_report_only(self):
+        report=REPORT+'''
+## Попутно SIDE-1 · В другом меню
+- Проверка: CAL-01
+- Описание: Попутное замечание при основной проверке.
+## Проверка DOC-01 · Ссылка на документ
+- Шаги: Открыть меню.
+- Ожидание: Одна ссылка.
+- Платформы: pc=fail
+## Попутно SIDE-2 · Повтор
+- Проверка: DOC-01
+- Описание: Попутный дубль из Planfix.
+## Проверка ENV-01 · Окружение
+- Шаги: Проверить стенд.
+- Ожидание: Стенд доступен.
+- Платформы: pc=blocked
+## Техническое TECH-1 · Стенд недоступен
+- Проверка: ENV-01
+- Описание: Проблема стенда.
+## Проверка CAL-02 · Удаление встречи
+- Шаги: Удалить встречу.
+- Ожидание: Встречи нет.
+- Платформы: pc=pass
+'''.encode()
+        self.c.request(QA,report,headers=MD)
+        self.assertEqual(self.c.request(QA),report)
+        raw=self.get_plan()[0]
+        self.assertEqual(raw,self.c.request(BASE+'generated.md'))
+        plan=raw.decode()
+        for name in ['SIDE-', 'TECH-', 'Ссылка на документ', 'Окружение', 'Двойная встреча','pf-task-42']:
+            self.assertNotIn(name,plan)
+        for name in ['CAL-01','BUG-01','Удаление встречи','901-qa-1-4','Баг в мобильном вебе']:
+            self.assertIn(name,plan)
+        self.assertEqual(plan.count('- [ ] **'),3)
+        self.assertEqual(len(self.c.request('/api/board/800')['tasks'][0]['planfixIssues']),2)
+        self.c.request(BASE+'plan.md',raw+b'\n- [ ] **901-qa-1-2** Removed',422,self.get_plan()[1])
+
+    def test_same_title_is_filtered_only_within_task(self):
+        report=REPORT.decode().replace('Баг BUG-01 · Две встречи вместо одной','Попутно SIDE-1 · Повтор')
+        self.c.request(QA,report.encode(),headers=MD)
+        self.task['subtasks'][0]['children'].pop()
+        with storage.database() as db:
+            db.execute('UPDATE releases SET items=? WHERE id=800',(json.dumps({'901':self.task,'902':self.task}),))
+        text=self.get_plan()[0].decode()
+        self.assertNotIn('## №901',text)
+        self.assertIn('## №902',text)
+        self.assertIn('902-pf-task-42',text)
+
+    def test_explicit_side_marker_does_not_match_description_or_substring(self):
+        bugs=self.task['subtasks'][0]['children']
+        bugs[0].update(name='Bug: [Попутно] Лишняя ссылка')
+        bugs[1].update(name='Баг: Нельзя добавить попутные расходы',description='Попутно проверили меню.')
+        self.update()
+        text=self.get_plan()[0].decode()
+        self.assertNotIn('Лишняя ссылка',text)
+        self.assertIn('Нельзя добавить попутные расходы',text)
+        self.assertEqual(self.c.request('/api/board/800')['regression']['missing'],0)
+
+    def test_removed_task_refreshes_saved_plan_without_rewriting_run(self):
+        with storage.database() as db:
+            db.execute('UPDATE releases SET items=? WHERE id=800',(json.dumps({'901':self.task,'902':self.task}),))
+        old,h=self.get_plan()
+        self.c.request(BASE+'plan.md',old,headers=h)
+        saved,h=self.get_plan()
+        result=saved.replace(b'- [ ]',b'- [x]')
+        self.c.request(BASE+'results.md',result,headers=h)
+        self.update()
+        plan,h=self.get_plan()
+        self.assertEqual(self.c.headers['X-Plan-Stale'],'1')
+        self.assertNotIn(b'902-pf-',plan)
+        self.assertEqual(plan,self.c.request(BASE+'generated.md'))
+        self.assertEqual(self.c.request(BASE+'results.md'),result)
+        status=self.c.request('/api/board/800')['regression']
+        self.assertTrue(status['outdated'] and status['result']['stale'])
+        self.c.request(BASE+'results.md',result,409,h)
+        self.c.request(BASE+'results.md',plan.replace(b'- [ ]',b'- [x]'),409,h)
+        for extra in ['- [ ] **902-pf-task-42-1** Old','## №902 · Старая задача','- Релиз: 801']:
+            self.c.request(BASE+'plan.md',plan+extra.encode(),422,h)
+        self.c.request(BASE+'plan.md',plan+b'- [ ] **manual-01** Extra',headers=h)
+        self.assertIn(b'manual-01',self.get_plan()[0])
+        self.assertEqual(self.c.headers['X-Plan-Stale'],'0')
+
+    def test_archive_requires_confirmed_release(self):
+        from app import reports
+        def publish(version,release,name):
+            data=dict(task='901',title='Календарь',version=version,date='2026-11-12',full=True,release=release,
+                      issues=[],checks=[dict(id='A',name=name),dict(id='B',name='Foreign',task='902'),
+                                        dict(id='C',name='Outside',release='v2.11.0'),
+                                        dict(id='D',name='Side',precondition='Попутная находка из №902')])
+            src=storage.TEMP/'old.html'
+            src.write_bytes(reports.REGISTRY+json.dumps(data).encode()+b'</script>')
+            with storage.database() as db:
+                storage.publish(db,src,reports.extract(src,f'901-Report-v{version}.html'))
+        publish(1,'','Fallback')
+        self.assertNotIn(b'Fallback',self.get_plan()[0])
+        bindings=storage.DATA/'release-map.json'
+        group=dict(tasks=['901'],aliases=['10'],planfix='https://example.planfix.ru/task/801')
+        bindings.write_text(json.dumps({'v2.10.0':group}),'utf8')
+        self.assertNotIn(b'Fallback',self.get_plan()[0])
+        group['planfix']='https://example.planfix.ru/task/800'
+        bindings.write_text(json.dumps({'v2.10.0':group}),'utf8')
+        self.assertIn(b'Fallback',self.get_plan()[0])
+        publish(2,'v2.10.0','Exact')
+        publish(3,'10','Short')
+        publish(4,'v2.11.0','Other')
+        text=self.get_plan()[0]
+        self.assertIn(b'Exact',text)
+        for value in [b'Fallback',b'Short',b'Other',b'Foreign',b'Outside',b'Side']:
+            self.assertNotIn(value,text)
+
     def test_reports_and_archive(self):
         self.c.request(QA,None,404)
         self.c.request(QA,REPORT,415)

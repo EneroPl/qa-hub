@@ -58,7 +58,7 @@ async function regressionDialog(release,results){
   dlg.classList.add('md-dialog');
   const body=$('.inside',dlg);
   const alive=()=>dlg.open&&body.isConnected;
-  const discard=()=>!changed||confirm('Закрыть без сохранения изменений?');
+  const discard=()=>!changed||source===doc.text||confirm('Закрыть без сохранения изменений?');
   dlg.oncancel=e=>{if(alive()&&(busy||!discard()))e.preventDefault()};
   dlg.addEventListener('close',()=>{
     if(!body.isConnected||dlg.open)return;
@@ -73,7 +73,8 @@ async function regressionDialog(release,results){
     if(!alive())return;
     doc=result;
     source=doc.text;
-    changed=generated=name==='generated';
+    generated=name==='generated'||(!results&&doc.stale);
+    changed=generated;
     editing=running=false;
     kind=results?'results':'plan';
     draw()
@@ -94,7 +95,7 @@ async function regressionDialog(release,results){
     const action=(key,label,symbol,cls='btn')=>`<button type="button" class="${cls}" data-md="${key}">${symbol?icon(symbol):''}${label}</button>`;
     const alert=results?(data.result?.stale?'Результат относится к предыдущему плану. ':'')+
       (data.result?`Прогон №${data.result.rev} · ${when(data.result.created)} · ${data.result.author}`:''):
-      doc.stale&&!generated?'Состав релиза или отчёты изменились. Пересоберите план и сохраните его перед прогоном.':
+      doc.stale?'Данные изменились. Показан новый план по текущему составу релиза. '+(role?'Сохраните его перед прогоном.':'План ждёт сохранения тестировщиком.'):
       data.missing?'В снимке есть баги без загруженных описаний. Чтобы получить описания, обновите релиз из Planfix.':
       generated?'Это новый план. Предыдущая версия останется в истории после сохранения.':'';
     $('#dialog-title').textContent=(results?'Результаты регресса':running?'Прогон':'План регресса')+' · '+release.tag;
