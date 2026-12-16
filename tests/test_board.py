@@ -22,6 +22,7 @@ class ReleaseTests(unittest.TestCase):
                                      QA_PLANFIX_TOKEN='example-token',QA_PLANFIX_RELEASES='',
                                      QA_PLANFIX_LOCAL_LINK=''))
         self.enterContext(patch.object(planfix,'_job',{}))
+        self.enterContext(patch.object(planfix,'_last_manual',{}))
         self.enterContext(patch.object(server,'EXTERNAL',''))
         storage.init()
         self.client=Browser(self)
@@ -83,6 +84,40 @@ class ReleaseTests(unittest.TestCase):
             self.release['task']['customFieldData']=[]
             with self.assertRaises(storage.Problem):
                 planfix.parse(self.release,800)
+
+    def test_release_with_production_date_preserves_identity_and_members(self):
+        task=self.release['task']
+        task.update(name='Релиз v 2.10.0, на проде с 11-12-2026 18:18',status={'name':'Архив'})
+        self.load()
+        release=self.client.request('/api/board/800')
+        self.assertEqual((release['tag'],release['status'],release['automatic']),('v2.10.0','Архив',True))
+        self.assertEqual([t['id'] for t in release['tasks']],['901'])
+        task['name']='Релиз v 2.10.0-rc.1, на проде с 11.12.2026'
+        self.assertEqual(planfix.parse(self.release,800)[0],'v2.10.0-rc.1')
+
+    def test_release_title_and_membership_have_distinct_errors(self):
+        task=self.release['task']
+        for name in ('Проверить Релиз v 2.10.0','Релиз v 2.10.0, v 2.11.0',
+                     'Релиз v 2.10.0, на проде с 11-12-2026 18:18, v2.11.0'):
+            task['name']=name
+            with self.subTest(name=name), self.assertRaisesRegex(storage.Problem,'назван') as err:
+                planfix.parse(self.release,800)
+            self.assertEqual(err.exception.status,422)
+        task['name']='Релиз v 2.10.0, на проде с 11-12-2026 18:18'
+        task['customFieldData']=[]
+        with self.assertRaisesRegex(storage.Problem,'153044'):
+            planfix.parse(self.release,800)
+
+    def test_manual_import_error_survives_scheduled_update(self):
+        planfix._job.update(running=True,started=123,automatic=False)
+        with patch.object(planfix,'snapshot',side_effect=storage.Problem('Не удалось распознать версию',422)):
+            planfix._run([800],None)
+        planfix._job.update(running=True,started=456,automatic=True,error='',release=801)
+        self.assertEqual(self.client.request('/api/sync')['release'],801)
+        previous=self.client.request('/api/sync',headers={'QUERY_STRING':'started=123'})
+        self.assertEqual((previous['release'],previous['running'],previous['error']),
+                         (800,False,'Не удалось распознать версию'))
+        self.assertEqual(self.client.request('/api/me')['releases'],[])
 
     def test_batch_filter_only_requests_member_ids(self):
         conn=MagicMock()

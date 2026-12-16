@@ -345,16 +345,33 @@ function watchRefresh(job,navigate=false){
   status.innerHTML=`<div class="row wrapline"><span class="turn">${icon('sync')}</span>${job.task?'Обновляем задачу №'+job.task:'Обновляем релиз '+esc(job.tag||'№'+job.release)}${job.total&&!job.task?' · '+job.done+' из '+job.total:''}${job.requests?' · Запросов '+job.requests:''}</div>${job.total?`<progress max="${job.total}" value="${job.done}"></progress>`:''}`;
   refreshTimer=setTimeout(async()=>{
     try{
-      const state=await api('sync');
+      const state=await api('sync?started='+job.started);
       if(nav!==navigation||!me)return;
-      if(state.running){watchRefresh(state,navigate&&state.started===job.started);return}
-      if(navigate&&!state.error&&state.started===job.started&&location.hash!==boardUrl(state.release,false)){
+      if(state.started!==job.started){
+        await route();
+        toast('Не удалось подтвердить результат обновления. Проверьте список релизов.');
+        return
+      }
+      if(state.running){watchRefresh(state,navigate);return}
+      if(navigate&&!state.error&&location.hash!==boardUrl(state.release,false)){
         location.hash=boardUrl(state.release,false)
       }else if(!dlg.open){await route()}
       else{status.hidden=true;document.querySelectorAll('[data-act=qa-sync],[data-act=qa-connect]').forEach(b=>b.disabled=false)}
-      toast(state.error||(!state.started?'Обновление прервано':state.task?'Статус задачи обновлён':'Обновлено из Planfix'+(state.elapsedMs?' за '+Math.ceil(state.elapsedMs/1000)+' с':'')))
+      if(navigate&&state.error&&me&&navigation===nav+1&&!dlg.open){
+        connectRelease(state.release,state.error);
+        return
+      }
+      toast(state.error||(state.task?'Статус задачи обновлён':'Обновлено из Planfix'+(state.elapsedMs?' за '+Math.ceil(state.elapsedMs/1000)+' с':'')))
     }catch(e){if(me&&nav===navigation){status.textContent='Связь с сервисом прервалась. Обновите страницу.'}}
   },1400)
+}
+function connectRelease(id='',message=''){
+  modal('Подключить релиз',`<form id="release-sync" class="stack">
+    <label class="form">Номер или ссылка на релиз Planfix<input name="release" required maxlength="180" placeholder="Номер карточки релиза"></label>
+    <p class="muted">Участники QA Hub увидят номера, названия и статусы задач, вложенных подзадач и пунктов чек-листов. Изменения в Planfix не вносятся.</p>
+    ${msg}<button class="btn primary">Получить задачи</button></form>`);
+  $('#release-sync input',dlg).value=id;
+  $('#release-sync .error',dlg).textContent=message
 }
 async function boardSubmit(form,values){
   const id=values.release.trim().replace((session.planfix||'')+'/task/','').replace(/\/$/,'');
@@ -406,10 +423,7 @@ async function boardAction(b){
       }else drawCards();
       return
     }
-    case 'qa-connect':return modal('Подключить релиз',`<form id="release-sync" class="stack">
-      <label class="form">Номер или ссылка на релиз Planfix<input name="release" required maxlength="180" placeholder="Номер карточки релиза"></label>
-      <p class="muted">Участники QA Hub увидят номера, названия и статусы задач, вложенных подзадач и пунктов чек-листов. Изменения в Planfix не вносятся.</p>
-      ${msg}<button class="btn primary">Получить задачи</button></form>`);
+    case 'qa-connect':return connectRelease();
     case 'qa-sync':
       if(!b.dataset.task&&!b.dataset.release){
         return modal('Обновить '+board.tag,`<p>Оба режима запрашивают актуальный состав релиза, статусы и дерево подзадач с багами.</p>

@@ -16,6 +16,12 @@ from .storage import database, Problem
 
 FIELD = 153044
 BUG = re.compile(r'^(?:\[\s*)?(?:bug|баг|дефект)(?:\b|_)',re.I)
+# Planfix appends the rollout time to the title. Keep it out of the release
+# identity and require a complete title match, including any suffix.
+RELEASE_TITLE = re.compile(
+    r'(?:релиз|release)?\s*v?\s*([0-9]{1,6}(?:\.[0-9]{1,6}){1,3}(?:[-+][\w.-]{1,32})?)'
+    r'(?:(?:\s*,\s*|\s+)на\s+проде\s+с\s+\d{1,2}[./-]\d{1,2}[./-]\d{4}'
+    r'(?:\s+(?:в\s+)?\d{1,2}:\d{2}(?::\d{2})?)?)?', re.I)
 
 
 class Description(HTMLParser):
@@ -51,6 +57,7 @@ def description(value):
 PAGE_SIZE = 100
 FINISHED = {'выполнена', 'выполненная', 'завершена', 'завершенная', 'done', 'completed'}
 _job = {}
+_last_manual = {}
 _lock = threading.Lock()
 _last = 0.0
 _batch = threading.local()
@@ -81,11 +88,12 @@ def parse(data, rid):
     t = data['task']
     if data.get('result') != 'success' or t['id'] != rid:
         raise ValueError()
-    match = re.fullmatch(r'\s*(?:релиз|release)?\s*v?\s*(\d{1,6}(?:\.\d{1,6}){1,3}(?:[-+][\w.-]{1,32})?)\s*',
-                         t['name'], flags=re.I)
-    field = next((f for f in t.get('customFieldData', []) if f['field']['id'] == FIELD), None)
-    if not match or not field or field['field'].get('type') != 17 or not isinstance(field.get('value'), list):
-        raise Problem('Проверьте номер релиза и доступ к списку задач в поле 153044.', 422)
+    match = RELEASE_TITLE.fullmatch(t['name'].strip()) if isinstance(t.get('name'),str) else None
+    if not match:
+        raise Problem(f'В названии карточки №{rid} не удалось распознать версию релиза. Ожидается «Релиз v 3.34.0» или такой же заголовок с датой выхода на прод.',422)
+    field = next((f for f in t.get('customFieldData') or [] if f['field']['id'] == FIELD), None)
+    if not field or field['field'].get('type') != 17 or not isinstance(field.get('value'), list):
+        raise Problem(f'Для релиза №{rid} Planfix не вернул список задач в поле {FIELD}. Проверьте доступ к полю.',422)
     tasks = {}
     for item in field['value']:
         task = str(release_id(item['id']))
@@ -387,8 +395,11 @@ def track_return(previous, current):
     return current
 
 
-def progress():
+def progress(started=None):
     with _lock:
+        # The scheduler can claim the slot before the browser's next poll.
+        if started and started==str(_last_manual.get('started')) and started!=str(_job.get('started')):
+            return _last_manual.copy()
         return _job.copy()
 
 
@@ -502,6 +513,9 @@ def _run(ids, task, descriptions=False,fast=False,automatic=False,lease=None):
         with _lock:
             now=time.time_ns()//1000000
             _job.update(running=False,elapsedMs=now-_job.get('started',now))
+            if not automatic and _job.get('started'):
+                _last_manual.clear()
+                _last_manual.update(_job)
 
 
 def _begin(ids, task=None, descriptions=False,fast=False,automatic=False):

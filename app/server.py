@@ -590,7 +590,8 @@ class Request:
                                              sync=planfix.progress(),
                                              sources=planfix.configured() if user['role']=='admin' else []))
                 if path == '/api/sync':
-                    return self.respond(planfix.progress())
+                    started=parse_qs(env.get('QUERY_STRING','')).get('started',[None])[0]
+                    return self.respond(planfix.progress(started))
                 m=re.fullmatch(r'/api/quality/([1-9][0-9]{0,9})/state',path)
                 if m:
                     state=db.execute('''SELECT seq,error FROM releases JOIN monitoring ON rid=id
