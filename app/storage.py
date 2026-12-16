@@ -70,6 +70,15 @@ def init():
         CREATE TABLE IF NOT EXISTS dismissed_issues(
           report INTEGER NOT NULL REFERENCES reports(id), item INTEGER NOT NULL,
           uid INTEGER NOT NULL REFERENCES users(id), created INTEGER NOT NULL, PRIMARY KEY(report,item));
+        CREATE TABLE IF NOT EXISTS report_inbox(
+          id INTEGER PRIMARY KEY, uid INTEGER NOT NULL REFERENCES users(id), fingerprint TEXT NOT NULL,
+          title TEXT NOT NULL, keywords TEXT NOT NULL, task TEXT, tag TEXT, body TEXT, created INTEGER NOT NULL,
+          report INTEGER REFERENCES reports(id), reviewer INTEGER REFERENCES users(id),
+          UNIQUE(uid,fingerprint));
+        CREATE TABLE IF NOT EXISTS inbox_receipts(
+          uid INTEGER NOT NULL REFERENCES users(id), token TEXT NOT NULL,
+          entry INTEGER NOT NULL REFERENCES report_inbox(id), PRIMARY KEY(uid,token));
+        CREATE INDEX IF NOT EXISTS pending_inbox_by_owner ON report_inbox(uid) WHERE report IS NULL;
         CREATE TABLE IF NOT EXISTS releases(
           id INTEGER PRIMARY KEY, tag TEXT NOT NULL, status TEXT NOT NULL, items TEXT NOT NULL, synced INTEGER NOT NULL,
           error TEXT NOT NULL DEFAULT '');

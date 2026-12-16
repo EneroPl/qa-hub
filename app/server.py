@@ -16,7 +16,7 @@ from wsgiref.util import FileWrapper
 from .storage import (ROOT, TEMP, DATA, ROLES, database, public_user, matches, password, plan,
                       latest, publish, cleanup, catalog, location, Problem)
 from .reports import TASK, report_csp
-from . import board, planfix, mdreports as md, regression, storage, compact
+from . import board, planfix, mdreports as md, regression, storage, compact, inbox
 
 WEB = ROOT / 'web'
 PORT = int(os.getenv('QA_PORT', '8180'))
@@ -494,6 +494,13 @@ class Request:
                 user = db.execute('SELECT * FROM users WHERE id=1').fetchone()
             if not user:
                 raise Problem('Войдите в сервис.', 401)
+            if path=='/api/inbox' and not self.post:
+                inbox.check_actor(user)
+                return self.respond(inbox.pending(db,user))
+            pending=re.fullmatch(r'/api/inbox/([1-9][0-9]{0,15})',path)
+            if pending:
+                return self.respond(inbox.review(db,user,int(pending[1]),self.body() if self.post else None,
+                                                 new_report,report_etag))
             if path=='/api/releases' or path.startswith(('/api/releases/','/api/reports/')):
                 return self.documents(db,user)
             if self.post:
@@ -532,6 +539,7 @@ class Request:
                         'SELECT id,code,created FROM codex_devices WHERE uid=? ORDER BY id DESC',(user['id'],))]
                     return self.respond(dict(user=public_user(user),setup=local_setup,external=bool(EXTERNAL),
                                              codexDevices=devices,
+                                             inboxCount=inbox.pending(db,user,count=True),
                                              codexCreated=key[0] if key else None,
                                              planfix=PLANFIX,linkBase=LINK_BASE,connected=planfix.enabled(),
                                              preferences=board.preferences(db,user['id']),releases=board.releases(db),
@@ -571,6 +579,15 @@ class Request:
     def documents(self,db,user):
         # This is the entire allowlist for X-QA-Codex, even when cookies are also sent.
         path,env=self.path,self.env
+        if path=='/api/reports/inbox' and self.post:
+            check_role(user,'tester','admin')
+            if env.get('CONTENT_TYPE','').split(';')[0].strip().lower()!='application/json':
+                raise Problem('Используйте application/json.',415)
+            return self.respond(inbox.submit(db,user,env.get('HTTP_IDEMPOTENCY_KEY',''),self.body(md.LIMIT),
+                                             PLANFIX,new_report))
+        receipt=re.fullmatch(rf'/api/reports/inbox/({inbox.TOKEN})',path)
+        if not self.post and receipt:
+            return self.respond(inbox.status(db,user,receipt[1]))
         brief=re.fullmatch(r'/api/releases/([1-9]\d{0,9})/tasks/([1-9]\d{0,9})/(brief|observations)',path)
         run=re.fullmatch(r'/api/releases/([1-9]\d{0,9})/regression/(plan|results)\.json',path)
         if brief or run:

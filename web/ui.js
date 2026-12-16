@@ -193,6 +193,7 @@ function settings(){
       ${!session.setup&&editable()?`<p class="muted">Доступ Codex к документам</p>
       <div class="between wrapline"><span>${session.codexDevices?.length?'Подключено устройств · '+session.codexDevices.length:session.codexCreated?'Ключ активен':'Нет подключений'}</span>
         ${button('codex-key','Управление',null,'text-btn')}</div>`:''}
+      ${editable()?`<p class="muted">Входящие отчёты</p><a class="text-btn" href="/#inbox">На разборе · ${session.inboxCount||0}</a>`:''}
     </div>
     <div class="account-actions">
       ${button('password',session.setup?'Задать пароль':'Сменить пароль',null,session.setup?'btn primary':'btn')}
@@ -540,9 +541,64 @@ function scenarioRunner(item,marks,saveMarks,focus){
   }
   draw()
 }
+async function inboxPage(nav,id){
+  const data=await api('inbox'+(id?'/'+id:''));
+  if(nav!==navigation)return;
+  document.title='На разборе · Yourgood QA';
+  if(!id){
+    const list=data.map(i=>`<a href="/#inbox/${i.id}" class="box between inbox-link">
+      <span><b>${esc(i.title)}</b><small>${esc([i.author,when(i.created),i.task&&'№'+i.task,i.tag].filter(Boolean).join(' · '))}</small></span>${icon('next')}</a>`).join('');
+    shell('',title('На разборе',data.length)+`<section class="stack inbox-list">${list||'<div class="box empty"><h2>Все отчёты разобраны</h2><p>Новые отчёты с неоднозначной привязкой появятся здесь.</p></div>'}</section>`);
+    return
+  }
+  if(data.status==='published'){location.replace(data.url);return}
+  const releases=[...new Map(data.choices.map(c=>[c.rid,c])).values()];
+  const options=releases.map(c=>`<option value="${c.rid}">${esc(c.tag)} · №${c.rid}</option>`).join('');
+  shell('',`<a href="/#inbox" class="go-back">${icon('back')} На разборе</a>
+    <div class="columns inbox-detail">
+      <aside class="box stack"><h2>Привязать отчёт</h2>
+        <p class="muted">${esc([data.task&&'№'+data.task,data.tag,...data.keywords].filter(Boolean).join(' · ')||'Проверьте название и содержание отчёта.')}</p>
+        ${options?`<form class="stack" id="inbox-review">
+          <label class="form">Релиз<select required id="inbox-release"><option value="">Выберите релиз</option>${options}</select></label>
+          <label class="form">Задача<select required id="inbox-task"></select></label>
+          <div id="inbox-info" class="stack"></div>${msg}<button class="btn primary">Привязать отчёт</button>
+        </form>`:`<p class="info">Нет подходящих задач. Обновите состав релиза в Planfix и вернитесь к отчёту.</p>`}
+      </aside>
+      <article class="box md-preview">${renderMarkdown(data.text)}</article>
+    </div>`);
+  if(!options)return;
+  const release=$('#inbox-release'),task=$('#inbox-task'),form=$('#inbox-review'),submit=$('button',form);
+  const selected=()=>data.choices.find(c=>c.rid===Number(release.value)&&c.task===task.value);
+  task.onchange=()=>{
+    const c=selected();
+    submit.disabled=!c||c.error;
+    $('#inbox-info').innerHTML=!c?'':c.error?'<p class="error">Сначала обновите снимок релиза в QA Hub.</p>':
+      `<p>${esc(c.name)}</p>${c.previous?`<a class="text-btn" target="_blank" rel="noopener" href="/reports/${c.task}">Открыть текущий отчёт v${c.version}</a>
+      <label class="row"><input type="checkbox" required id="inbox-retest">Подтверждаю новый ретест и публикацию v${c.version+1}</label>`:''}`
+  };
+  release.onchange=()=>{
+    task.innerHTML='<option value="">Выберите задачу</option>'+data.choices.filter(c=>c.rid===Number(release.value))
+      .map(c=>`<option value="${c.task}">№${c.task} · ${esc(c.name)}</option>`).join('');
+    task.disabled=!release.value;
+    task.onchange()
+  };
+  release.value=data.suggested?.rid||(releases.length===1?releases[0].rid:'');
+  release.onchange();
+  if(data.suggested){task.value=data.suggested.task;task.onchange()}
+  form.onsubmit=async e=>{
+    e.preventDefault();e.stopPropagation();
+    const c=selected();
+    if(!c||submit.disabled)return;
+    submit.disabled=true;
+    try{
+      const result=await api('inbox/'+id,{rid:c.rid,tag:c.tag,task:c.task,name:c.name,previous:c.previous,retest:!!$('#inbox-retest')?.checked});
+      if(nav===navigation)location.replace(result.url)
+    }catch(err){error(err);submit.disabled=false}
+  }
+}
 function openMenu(b){
   const menu=document.createElement('div');menu.className='menu';
-  menu.innerHTML=`<a href="/#settings">${icon('settings')}Настройки</a>${button('password',session.setup?'Задать пароль':'Сменить пароль','user','')}${!session.setup?button('logout','Выйти','logout',''):''}`;
+  menu.innerHTML=`${editable()?`<a href="/#inbox">${icon('reports')}На разборе · ${session.inboxCount||0}</a>`:''}<a href="/#settings">${icon('settings')}Настройки</a>${button('password',session.setup?'Задать пароль':'Сменить пароль','user','')}${!session.setup?button('logout','Выйти','logout',''):''}`;
   document.body.append(menu);
   b.setAttribute('aria-expanded','true');
   const rect=b.getBoundingClientRect();
@@ -656,6 +712,8 @@ async function route(){
     if(nav!==navigation)return;
     session=account;me=session.user;
     if(location.pathname==='/'){
+      const inbox=location.hash.match(/^#inbox(?:\/([1-9]\d{0,15}))?$/);
+      if(inbox)return await inboxPage(nav,inbox[1]);
       if(location.hash.startsWith('#codex='))return pairPage(nav);
       if(location.hash==='#settings'){
         people=me.role==='admin'?await api('users'):[];
