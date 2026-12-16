@@ -1,5 +1,8 @@
 /* Release workspace */
 .wrap:has(>.dashboard), .top:has(nav a:first-child[aria-current]) .wrap{width:min(1510px,94%)}
+@media(min-width:901px){
+  #app:has(.dashboard) .wrap{width:min(1660px,96%)}
+}
 main.wrap:has(>.dashboard){padding-top:29px}
 .dashboard{display:grid;grid-template-columns:minmax(0,1fr);gap:20px}
 .release-head .row{gap:13px;flex-wrap:wrap}
@@ -59,10 +62,13 @@ main.wrap:has(>.dashboard){padding-top:29px}
 .lane-actions svg{width:15px;height:15px}
 .filtered{flex-wrap:wrap}
 #kanban{min-width:0}
-.lanes{display:flex;align-items:start;gap:12px;overflow-x:auto;overscroll-behavior-x:contain;scrollbar-color:#afbdd1 transparent;padding-bottom:10px}
+/* Count folded lanes too, so opening or closing one never resizes its neighbours. */
+.lanes{--lane-gap:12px;--lane-count:4;display:flex;align-items:start;gap:var(--lane-gap);overflow-x:auto;overscroll-behavior-x:contain;scrollbar-color:#afbdd1 transparent;padding-bottom:10px}
+.lanes:has(>.lane:nth-child(5)){--lane-count:5}
+.lanes:has(>.lane:nth-child(6)){--lane-count:6}
 .lanes.pannable{cursor:grab;user-select:none}
 .lanes.panning,.lanes.panning *{cursor:grabbing}
-.lane{background:#edf1f7;border:1px solid #e4eaf2;border-radius:14px;padding:0 9px 9px;min-width:0;flex:0 0 304px}
+.lane{background:#edf1f7;border:1px solid #e4eaf2;border-radius:14px;padding:0 9px 9px;min-width:0;flex:0 0 clamp(192px,calc((100% + var(--lane-gap)) / var(--lane-count) - var(--lane-gap)),324px)}
 .queue{--tone:#63738a;--wash:#e1e7f0}
 .work{--tone:#245dd7;--wash:#d9e6ff}
 .pause{--tone:#ae630d;--wash:#feebd1}
@@ -134,7 +140,7 @@ main.wrap:has(>.dashboard){padding-top:29px}
 .test-cell.partial,.test-cell.note{color:#a84e06;background:#fff3dc}
 @media(max-width:1160px){
   .metric{padding-inline:10px}.metric span{font-size:13px}.goal{gap:8px}.goal strong{font-size:15px}
-  .lanes{gap:8px}.lane{padding:0 5px 6px;flex-basis:284px}.ticket>a{padding:12px 10px}.lane h3{font-size:14px}
+  .lanes{--lane-gap:8px}.lane{padding:0 5px 6px}.ticket>a{padding:12px 10px}.lane h3{font-size:14px}
 }
 @media(max-width:1010px){
   .summary-qa{grid-template-columns:1.7fr repeat(4,minmax(0,1fr))}.metric span{font-size:12px}.metric span svg{display:none}.metric{padding-inline:7px}

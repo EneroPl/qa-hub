@@ -147,6 +147,18 @@ async function run() {
         {id:45,name:'Тестирование '+ 'Я'.repeat(80),done:true,status:'Выполненная',nested:1,nestedDone:0,
          children:[{...pfBug,id:46,name:pfBug.title,bug:true}]}]};
     const board={...data.me.releases[0],status:'В работе',tasks:[entry,returned,{...entry,id:'100002',name:'Я'.repeat(80),status:'Очередь разработки',readiness:'ready',total:1,completed:1,report:null,issues:[]}]};
+    const lanes=page.locator('.lanes');
+    const checkBoardFit=async count=>{
+      assert.equal(await lanes.locator('.lane:not(.folded)').count(),count);
+      for(const width of [1280,1366,1440,1536,1707,1920]){
+        await page.setViewportSize({width,height:900});
+        const overflow=await lanes.evaluate(el=>el.scrollWidth-el.clientWidth);
+        assert.equal(overflow,0,count+' open columns at '+width+'px');
+      }
+    };
+    data['board/22']={...board,tasks:[entry,board.tasks[2]]};
+    await visit('/#releases/22','.ticket');
+    await checkBoardFit(5);
     board.columns={tasks:['Разработка','Очередь разработки','Выполненная','Архив','Согласование'],bugs:['В работе','Завершенная']};
     data['board/22']=board;
     data['board/21']={...board,...data.me.releases[1],tasks:[{...entry,status:'Архив',issues:[],report:null,
@@ -164,8 +176,7 @@ async function run() {
     };
     const taskLabels=await labels();
     assert.ok(taskLabels.includes('Согласование'));
-    await page.setViewportSize({width:1366,height:850});
-    const lanes=page.locator('.lanes');
+    await page.setViewportSize({width:1707,height:850});
     const readLeft=()=>lanes.evaluate(el=>el.scrollLeft);
     const drag=async (target,distance)=>{
       const bounds=await target.boundingBox();
@@ -230,6 +241,7 @@ async function run() {
     await page.locator('.ticket[data-issue="pf-task-46"]').waitFor();
     const bugLabels=await labels();
     assert.deepEqual(bugLabels,['Очередь','В работе','На паузе','На ревью','Выполненная','Завершенная']);
+    await checkBoardFit(6);
     await changeRelease(21);
     assert.deepEqual(await labels(),bugLabels);
     await page.locator('.m-open').click();
