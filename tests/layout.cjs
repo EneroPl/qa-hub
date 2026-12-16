@@ -34,7 +34,7 @@ async function run() {
         return route.fulfill({json:data[key], status:data[key] ? 200 : 401});
       const file = url.pathname.slice(1);
       if(file.startsWith('file/'))return route.fulfill({contentType:'text/html',body:'<p>QA</p>'});
-      if(!['ui.js','ui.css','brand.svg',''].includes(file) && !file.startsWith('reports/')) return route.abort();
+      if(!['ui.js','ui.css','board.js','board.css','brand.svg',''].includes(file) && !file.startsWith('reports/')) return route.abort();
       return route.fulfill({path:path.join(files, !file||file.startsWith('reports/')?'index.html':file)});
     });
     const check = async (label, sizes=widths)=>{
@@ -126,6 +126,29 @@ async function run() {
     assert.equal(await page.locator('.reg-release').count(),0);
     await visit('/reports/100001','.viewer');
     await check('viewer');
+    data.me.user=owner;
+    data.me.releases=[{id:22,tag:'v3.34.0',synced:Date.now()/1000}];
+    data.me.connected=true;
+    const bug={key:'1-1',title:'Ошибка в выборе способа доставки',code:'QA-001',severity:'Major'};
+    const entry={id:'100001',name:report.title,status:'Разработка',updated:Date.now()/1000,issues:[bug],checks:[],report,readiness:'untested',total:0,completed:0,checklist:[]};
+    const board={...data.me.releases[0],status:'В работе',tasks:[entry,{...entry,id:'100002',name:'Я'.repeat(80),status:'Очередь разработки',readiness:'ready',total:1,completed:1,report:null,issues:[]}]};
+    data['board/22']=board;
+    data['board/22/100001']={...board,tasks:[entry]};
+    await visit('/','.lanes');
+    await check('board');
+    assert.equal(await page.locator('.ticket button,[draggable=true]').count(),0);
+    await page.locator('#group-by').selectOption('verdict');
+    await page.locator('.lane h3').getByText('На доработку').waitFor();
+    await page.locator('.m-open').click();
+    await page.locator('.ticket[data-issue="1-1"] a').click();
+    await page.locator('#focus-issue[open]').waitFor();
+    assert.equal(await page.locator('.test-result a').getAttribute('href'),'/reports/100001/v1/r1');
+    await check('task');
+    data.me.user=sample;
+    await visit('/#releases/22','.ticket');
+    assert.equal(await page.locator('.ticket button, [data-act=qa-sync], [data-act=upload]').count(),0);
+    await page.locator('.m-untested').click();
+    assert.equal(await page.locator('.ticket').count(),1);
     data.me=null;
     await visit('/','#login');
     await check('login',[320,360,600,768,1366]);

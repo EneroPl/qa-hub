@@ -57,6 +57,12 @@ def init():
           created INTEGER NOT NULL, UNIQUE(task,version,rev));
         CREATE TABLE IF NOT EXISTS pending(
           token TEXT PRIMARY KEY, uid INTEGER, created INTEGER, payload TEXT, previous INTEGER);
+        CREATE TABLE IF NOT EXISTS releases(
+          id INTEGER PRIMARY KEY, tag TEXT NOT NULL, status TEXT NOT NULL, items TEXT NOT NULL, synced INTEGER NOT NULL,
+          error TEXT NOT NULL DEFAULT '');
+        CREATE TABLE IF NOT EXISTS preferences(
+          uid INTEGER PRIMARY KEY REFERENCES users(id), pinned INTEGER REFERENCES releases(id),
+          compact INTEGER NOT NULL);
         """)
         cleanup(db)
     for f in TEMP.glob("*.part"):

@@ -5,6 +5,7 @@ from pathlib import Path
 from waitress import serve
 from app.storage import init, import_local
 from app.server import app, check_origin, ORIGIN, PORT
+from app import planfix
 
 
 def main():
@@ -19,6 +20,7 @@ def main():
     if args.import_only:
         return
     check_origin()
+    planfix.start()
     print('Yourgood QA', ORIGIN, flush=True)
     serve(app, host='127.0.0.1', port=PORT, threads=3, max_request_body_size=65*1024*1024,
           inbuf_overflow=256*1024, outbuf_overflow=512*1024, outbuf_high_watermark=1024*1024,

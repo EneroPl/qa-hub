@@ -2,6 +2,13 @@
 const $ = (s, root=document)=>root.querySelector(s);
 const app=$('#app'), dlg=$('#dialog');
 const paths={
+  board:'M3 4h18v16H3zM9 4v16M15 4v16M6 8v4M12 8v7M18 8v2',
+  sync:'M21 5v6h-6M3 19v-6h6M4 8a9 9 0 0 1 16-1l1 4M3 13l1 4a9 9 0 0 0 16-1',
+  bug:'M8 7a4 4 0 0 1 8 0M6 13H2m20 0h-4M5 5l3 3m11-3-3 3M7 18l-4 3m14-3 4 3M6 9h12v6a6 6 0 0 1-12 0zM12 14v7',
+  play:'M7 4l12 8-12 8z', pause:'M9 6v12m6-12v12',
+  next:'M9 5l7 7-7 7', list:'M9 6h12M9 12h12M9 18h12M3 6h1M3 12h1M3 18h1',
+  dot:'M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0',
+  eye:'M2 12q10-16 20 0-10 16-20 0M15 12a3 3 0 1 1-6 0 3 3 0 0 1 6 0',
   reports:'M6 2h8l5 5v15H5V2zM14 2v6h5M9 12h6M9 16h5',
   test:'M9 5H5v16h14V5h-4 M9 3h6v4H9z M8 14l3 3 5-6',
   settings:'M3 7h7m4 0h7M3 17h11m4 0h3M10 4v6m8 4v6',
@@ -77,6 +84,7 @@ dlg.onclose=()=>{
   staged=null
 };
 function login(){
+  clearTimeout(refreshTimer);
   dlg.close(); dismissMenu();
   app.innerHTML=`<div class="sign"><form class="box stack" id="login">${brand}<h2>Вход в сервис</h2>
   <label class="form">Логин<input name="login" required autocomplete="username" autofocus></label>
@@ -84,7 +92,7 @@ function login(){
   ${msg}<button class="btn primary">Войти</button></form></div>`
 }
 function shell(tab,content){
-  const entries=[['reports','Отчёты','/'],['test','Регресс','/#regression'],['settings','Настройки','/#settings']];
+  const entries=[['board','Релизы','/#releases'],['reports','Отчёты','/#reports'],['test','Регресс','/#regression'],['settings','Настройки','/#settings']];
   app.innerHTML=`<header class="top"><div class="wrap">${brand}<nav aria-label="Разделы">${entries.map(([key,label,url])=>`<a ${key===tab?'aria-current="page"':''} href="${url}">${icon(key)}${label}</a>`).join('')}</nav>
   <button class="user" data-act="profile" aria-label="Профиль · ${esc(me.name)}" aria-expanded="false">${avatar(me.name)}<span class="label">${esc(me.name)}</span>${icon('down')}</button>
   </div></header><main class="wrap">${content}</main>`
@@ -153,9 +161,9 @@ function viewer(){
   const [, ,task,v,rev]=location.pathname.split('/');
   const group=byTask(task);
   const r=group?.history.find(x=>(!v||v==='v'+x.version)&&(!rev||rev==='r'+x.rev));
-  if(!r){app.innerHTML=`<div class="empty"><h2>Отчёт не найден</h2><a href="/">К отчётам</a></div>`;return}
+  if(!r){app.innerHTML=`<div class="empty"><h2>Отчёт не найден</h2><a href="/#reports">К отчётам</a></div>`;return}
   document.title='№'+task+' · v'+r.version+' · Yourgood QA';
-  app.innerHTML=`<div class="viewer"><div class="trail"><a class="btn" href="/" aria-label="К отчётам">${icon('back')}<span>Отчёты</span></a>
+  app.innerHTML=`<div class="viewer"><div class="trail"><a class="btn" href="/#reports" aria-label="К отчётам">${icon('back')}<span>Отчёты</span></a>
     <button class="version" data-act="history" data-task="${task}">${icon('history')}№${task} · v${r.version}${r.rev>1?' / '+r.rev:''}</button>
     <span class="current">${esc(group.title)}</span>
     <button data-act="copy" data-url="${link(r)}" class="btn" aria-label="Скопировать ссылку">${icon('link')}<span>Ссылка</span></button>
@@ -209,6 +217,7 @@ function settings(){
     <div class="profile">${avatar(me.name)}<div class="account">
       <h3>${esc(me.name)}</h3><p class="muted">@${esc(me.login)}</p>
     </div></div>
+    ${profileFields()}
     <div class="connection">
       <p class="muted">Роль</p><p>${names[me.role]}</p>
       <p class="muted">${session.external?'Адрес сервиса':'Локальная копия на этом ПК'}</p>
@@ -221,18 +230,12 @@ function settings(){
   </section>`;
   const team=me.role==='admin'?`<section class="box people">
     <div class="between wrapline"><h2>Пользователи</h2>${session.setup?'':button('invite','Пригласить','add','btn primary')}</div>
-    <p class="muted">Участники видят все опубликованные отчёты и вложения.</p>
+    <p class="muted">Участники видят все подключённые релизы, отчёты и вложения.</p>
     ${session.setup?'<p class="info">Задайте пароль владельца, чтобы включить вход по логину и добавлять коллег.</p>':''}
     ${people.map(p=>memberRow(p)).join('')}
     ${invites.map(p=>memberRow(p,true)).join('')}
   </section>`:'';
-  const planfix=`<section class="box stack planfix">
-    <div class="between wrapline"><h2>Planfix</h2><span class="pill">API не подключён</span></div>
-    <p>Статус и релиз берутся из отчёта на дату проверки. При входе в Yourgood QA данные не обновляются.</p>
-    <p>Чтобы увидеть актуальный статус, нажмите на номер задачи в каталоге. Planfix откроется в новой вкладке. Для просмотра нужны права на задачу в Planfix.</p>
-    ${session.planfix?`<a class="row" href="${esc(session.planfix)}/" target="_blank" rel="noopener noreferrer">${esc(new URL(session.planfix).host)} ${icon('out')}</a>`:''}
-  </section>`;
-  shell('settings',title('Настройки')+`<div class="columns">${profile}<div class="stack">${team}${planfix}</div></div>`)
+  shell('settings',title('Настройки')+`<div class="columns">${profile}<div class="stack">${planfixSettings()}${team}</div></div>`)
 }
 function person(p){
   modal(p?'Изменить пользователя':'Пригласить коллегу',`<form id="person" class="stack">
@@ -332,6 +335,7 @@ function openMenu(b,r){
 }
 async function act(b){
   const type=b.dataset.act, r=byTask(b.dataset.task)||active;
+  if(type.startsWith('qa-'))return boardAction(b);
   if(type==='close')dlg.close();
   if(type==='profile')openMenu(b);
   if(type==='menu')openMenu(b,r);
@@ -384,6 +388,8 @@ document.addEventListener('submit',async e=>{
   submit.disabled=true;
   try{
     if(f.id==='login')await api('login',values);
+    if(f.id==='prefs')await api('profile',{name:values.name,pinned:Number(values.pinned)||null,compact:!!values.compact});
+    if(f.id==='release-sync')return await boardSubmit(f,values);
     if(f.id==='join'){
       if(values.password!==values.confirm)throw Error('Пароли не совпадают.');
       await api('join',{token:location.hash.slice(6),password:values.password});
@@ -409,11 +415,15 @@ document.addEventListener('submit',async e=>{
     if(f.id!=='login')toast('Изменения сохранены')
   }catch(e){error(e)}finally{submit.disabled=false}
 });
+let navigation=0;
 async function route(){
+  const nav=++navigation;clearTimeout(refreshTimer);
   dismissMenu();dlg.close();
   try{
     if(location.hash.startsWith('#join='))return join();
-    session=await api('me');me=session.user;
+    const account=await api('me');
+    if(nav!==navigation)return;
+    session=account;me=session.user;
     if(location.pathname==='/'){
       if(location.hash==='#settings'){
         people=me.role==='admin'?await api('users'):[];
@@ -423,12 +433,16 @@ async function route(){
       if(location.hash==='#regression'){
         cases=await api('cases');document.title='Регресс · Yourgood QA';regression();return
       }
+      if(location.hash.startsWith('#releases')||location.hash.startsWith('#bugs')||
+         (!location.hash && (session.releases?.length||session.connected))){
+        await releasePage(nav);return
+      }
       reports=await api('reports');document.title='Отчёты · Yourgood QA';catalog()
     }else{
       reports=await api('reports');viewer()
     }
   }catch(e){
-    if(!$('#login'))app.innerHTML=`<div class="empty"><h2>Сервис недоступен</h2><p>${esc(e.message)}</p><a href="/">Открыть каталог</a></div>`
+    if(nav===navigation&&!$('#login'))app.innerHTML=`<div class="empty"><h2>Не удалось открыть страницу</h2><p>${esc(e.message)}</p><a href="/">На главную</a></div>`
   }
 }
 window.addEventListener('hashchange',route);
