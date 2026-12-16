@@ -63,6 +63,11 @@ def init():
         CREATE TABLE IF NOT EXISTS preferences(
           uid INTEGER PRIMARY KEY REFERENCES users(id), pinned INTEGER REFERENCES releases(id),
           compact INTEGER NOT NULL);
+        CREATE TABLE IF NOT EXISTS regression_docs(
+          rid INTEGER NOT NULL REFERENCES releases(id), kind TEXT NOT NULL,
+          rev INTEGER NOT NULL, body TEXT NOT NULL, source TEXT NOT NULL,
+          plan TEXT NOT NULL, summary TEXT NOT NULL, uid INTEGER NOT NULL REFERENCES users(id),
+          created INTEGER NOT NULL, PRIMARY KEY(rid,kind,rev));
         """)
         cleanup(db)
     for f in TEMP.glob("*.part"):

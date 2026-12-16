@@ -1,11 +1,11 @@
 """Read-only projection of the Planfix snapshot and release-specific test results."""
 import json
-import mmap
 import re
 from functools import lru_cache
 
-from .reports import REGISTRY, safe
-from .planfix import task_checks, walk
+from .reports import safe
+from . import mdreports, regression
+from .planfix import BUG, task_checks, walk
 from .storage import catalog, location, Problem
 
 
@@ -33,16 +33,7 @@ def profile(db, uid, values):
 
 @lru_cache(maxsize=48)
 def details(path):
-    # Use only bounded text from the validated registry. Report HTML is never injected.
-    with path.open('rb') as f, mmap.mmap(f.fileno(),0,access=mmap.ACCESS_READ) as buf:
-        start = buf.find(REGISTRY)
-        if start < 0:
-            return [], []
-        start += len(REGISTRY)
-        end = buf.find(b'</script>',start,start+8*1024*1024)
-        if end < 0:
-            return [], []
-        data = json.loads(buf[start:end])
+    data = mdreports.registry(path)
     issues, checks = [], []
     for index, i in enumerate(data['issues']):
         if not i.get('incidental') and not i.get('technical'):
@@ -94,9 +85,6 @@ def readiness(checklist, reopened=False):
     return dict(readiness=state,completed=completed,total=total)
 
 
-BUG = re.compile(r'^(?:\[\s*)?(?:bug|баг|дефект)(?:\b|_)',re.I)
-
-
 def issue_status(node):
     return node.get('status') or ('Выполнено' if node['done'] else 'Открыт')
 
@@ -124,7 +112,7 @@ def planfix_summary(source, detail=False):
         if bug:
             bugs.append(dict(key=key,title=node['name'],done=node['done'],
                              code='№'+str(node['id']) if 'status' in node else 'Пункт',
-                             status=issue_status(node)))
+                             status=issue_status(node),description=node.get('description')))
         if detail:
             node['key']=key
             node['bug']=bug
@@ -181,5 +169,6 @@ def build(db, rid, only=None):
         tasks.append(item)
     result = dict(tasks=tasks,synced=r['synced'],error=r['error'],tag=r['tag'],status=r['status'],id=rid)
     if not only:
+        result['regression'] = regression.summary(db,result)
         result['columns'] = dict(tasks=sorted(task_statuses),bugs=sorted(bug_statuses))
     return result

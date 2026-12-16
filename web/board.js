@@ -81,9 +81,8 @@ function progressPanel(){
     <span>${icon(symbol)}${label}</span><b>${n}</b></button>`;
   return `<section class="summary-qa" aria-label="Готовность релиза">
     <button class="goal" data-act="qa-about" title="Как считается готовность">
-      <span class="ring"><b>${total&&!unknown?percent.toLocaleString('ru')+'%':'—'}</b></span>
-      <span class="goal-text"><span>Готовность <strong>${unknown?'Нет данных':done+' из '+total}</strong></span>
-        <progress value="${unknown?0:percent}" max="100" aria-label="Готовность релиза"></progress></span>
+      <span class="ring"><svg aria-hidden="true" viewBox="0 0 64 64"><circle cx="32" cy="32" r="28"/><circle cx="32" cy="32" r="28" pathLength="100" stroke-dasharray="${unknown?0:percent} 100"/></svg><b>${total&&!unknown?percent.toLocaleString('ru')+'%':'—'}</b></span>
+      <span class="goal-text"><strong>Готовность</strong><span>${unknown?'Нет данных':'Готово '+done+' из '+total}</span></span>
     </button>
     ${metric('ready',done,'Готовы','ok')}${metric('pending',pending,'Не завершены','pause')}
     ${metric('untested',untested,'Без тестов','dot')}${metric('open',unknown?'—':openBugs(bugs),'Открытые баги PF','bug')}
@@ -105,11 +104,11 @@ function drawBoard(){
           ${canSync&&me.role==='admin'?button('qa-connect','Подключить релиз','add','small-btn'):''}
         </div>
         <div class="source-line">${pfButton(r.id,'Planfix №'+r.id)}<span>Обновлено ${when(r.synced)}</span></div>
-        <div class="sync-actions">${canSync?button('qa-sync','Обновить из Planfix','sync'):''}${editable()?button('upload','Загрузить отчёт','upload','btn primary'):''}</div>
+        <div class="sync-actions">${canSync?button('qa-sync','Обновить из Planfix','sync'):''}${editable()?button('upload','Загрузить отчёт','upload'):''}${button('qa-plan','Создать Регресс','test','btn primary')}</div>
       </div>
       <div class="sync-progress" role="status" hidden></div>
       ${warning?`<p class="error">${esc(warning)} Показаны данные от ${when(r.synced)}.</p>`:''}
-      ${progressPanel()}
+      <div class="release-panels">${progressPanel()}${regressionPanel(r.regression)}</div>
     </header>
     <div class="board-tools">
       <div class="segmented"><a href="${boardUrl(r.id,false)}" ${!showingBugs?'aria-current="page"':''}>${icon('board')}Задачи <b>${r.tasks.length}</b></a>
@@ -354,6 +353,8 @@ async function boardSubmit(form,values){
 }
 async function boardAction(b){
   switch(b.dataset.act){
+    case 'qa-plan':return regressionDialog(board,false);
+    case 'qa-results':return regressionDialog(board,true);
     case 'qa-toggle':
     case 'qa-fold-empty':
     case 'qa-unfold':return changeLanes(b.dataset.act,b);

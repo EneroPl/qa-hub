@@ -8,10 +8,44 @@ import ssl
 import threading
 import time
 from contextlib import contextmanager
+from html.parser import HTMLParser
 
 from .storage import database, Problem
 
 FIELD = 153044
+BUG = re.compile(r'^(?:\[\s*)?(?:bug|баг|дефект)(?:\b|_)',re.I)
+
+
+class Description(HTMLParser):
+    """Extract the text of a Planfix bug. Do not embed its markup or attachments."""
+    def __init__(self):
+        super().__init__()
+        self.parts = []
+        self.hidden = False
+
+    def handle_starttag(self, tag, attrs):
+        if tag in ('script','style'):
+            self.hidden = True
+        if tag in ('p','br','div','li','tr'):
+            self.parts.append('\n')
+
+    def handle_endtag(self, tag):
+        if tag in ('script','style'):
+            self.hidden = False
+
+    def handle_data(self, data):
+        if not self.hidden:
+            self.parts.append(data)
+
+
+def description(value):
+    if not isinstance(value,str):
+        return ''
+    parser = Description()
+    parser.feed(value)
+    parser.close()
+    text = '\n'.join(' '.join(line.split()) for line in ''.join(parser.parts).splitlines() if line.strip())
+    return text if len(text)<=16000 else text[:16000]+'… [полный текст в Planfix]'
 PAGE_SIZE = 100
 FINISHED = {'выполнена', 'выполненная', 'завершена', 'завершенная', 'done', 'completed'}
 _job = {}
@@ -118,6 +152,8 @@ def fetch(rid, *, release=False, offset=None, children=False):
 
 def read_once(rid,release,offset,children,last_attempt):
     fields = f'id,name,status,{FIELD}' if release else 'id,name,status'
+    if children and offset is None:
+        fields='id,name,status,description'
     if not enabled():
         raise Problem('Подключение Planfix не настроено на сервере.', 503)
     host = os.environ['QA_PLANFIX_ORIGIN'].rstrip('/').split('//')[1]
@@ -139,7 +175,7 @@ def read_once(rid,release,offset,children,last_attempt):
             params = dict(offset=offset, pageSize=PAGE_SIZE)
             if children:
                 path = '/rest/task/list'
-                params.update(fields='id,name,status,parent',
+                params.update(fields='id,name,status,parent,description',
                               filters=[dict(type=307, operator='equal', value=rid)])
             else:
                 path = f'/rest/task/{rid}/checklist/list'
@@ -171,7 +207,10 @@ def read_once(rid,release,offset,children,last_attempt):
         t = data['task']
         if data.get('result')!='success' or t['id']!=rid or not isinstance(t['name'],str) or not t['name'].strip():
             raise ValueError()
-        return dict(name=' '.join(t['name'].split())[:500],status=status_name(t),updated=int(time.time()))
+        result=dict(name=' '.join(t['name'].split())[:500],status=status_name(t),updated=int(time.time()))
+        if children:
+            result['description']=description(t.get('description'))
+        return result
     except ssl.SSLCertVerificationError:
         raise
     except (RecursionError, TypeError, AttributeError, KeyError, ValueError):
@@ -226,6 +265,8 @@ def checklist(tid, *, children=False):
             if parent is not None and type(parent) is not int:
                 raise Problem('Некорректная связь пунктов Planfix.',502)
             row = dict(id=item['id'], name=' '.join(item['name'].split())[:550],parent=parent or None)
+            if BUG.match(row['name']) and (not children or 'description' in item):
+                row['description'] = description(item.get('description'))
             if children:
                 if not parent or item['id'] <= 0 or item['id'] == tid:
                     raise Problem('Planfix не подтвердил связь подзадачи с задачей.',502)
@@ -320,23 +361,49 @@ def snapshot(rid, task=None):
             (rid, tag, status, json.dumps(items,ensure_ascii=False), int(time.time())))
 
 
-def _run(ids, task):
+@connection_batch()
+def load_descriptions(rid):
+    """Fill missing text on older snapshots without changing membership or readiness."""
+    with database() as db:
+        original=db.execute('SELECT items FROM releases WHERE id=?',(rid,)).fetchone()[0]
+    items=json.loads(original)
+    missing=[node for t in items.values() for node in walk(task_checks(t) or [])
+             if BUG.match(node['name']) and 'description' not in node]
+    _update(total=len(missing))
+    for n,node in enumerate(missing,1):
+        node['description']=''
+        if 'status' in node:
+            bug=fetch(node['id'],children=True)
+            if bug['name']!=node['name'][:500]:
+                raise Problem('Название бага изменилось. Обновите релиз из Planfix.',409)
+            node['description']=bug['description']
+        _update(done=n)
+    with database() as db:
+        if not db.execute('UPDATE releases SET items=? WHERE id=? AND items=?',
+                          (json.dumps(items,ensure_ascii=False),rid,original)).rowcount:
+            raise Problem('Данные изменились. Снова откройте план.',409)
+
+
+def _run(ids, task, descriptions=False):
     try:
         for rid in ids:
             _update(release=rid,done=0,total=1 if task else 0,tag='',error='')
             try:
-                snapshot(rid,task)
+                if descriptions:
+                    load_descriptions(rid)
+                else:
+                    snapshot(rid,task)
             except Exception as exc:
                 error = str(exc) if isinstance(exc,Problem) else 'Обновление прервано. Повторите запрос.'
                 _update(error=error)
-                if not task:
+                if not task and not descriptions:
                     with database() as db:
                         db.execute('UPDATE releases SET error=? WHERE id=?',(error,rid))
     finally:
         _update(running=False)
 
 
-def _begin(ids, task=None):
+def _begin(ids, task=None, descriptions=False):
     if not enabled():
         raise Problem('Токен Planfix не настроен на сервере.',503)
     with _lock:
@@ -344,7 +411,7 @@ def _begin(ids, task=None):
             raise Problem('Дождитесь завершения текущего обновления.',429)
         _job.update(running=True,release=ids[0],task=task,done=0,total=0,
                     tag='',error='',started=time.time_ns()//1000000)
-        threading.Thread(target=_run,args=(ids,task),name='planfix-read',daemon=True).start()
+        threading.Thread(target=_run,args=(ids,task,descriptions),name='planfix-read',daemon=True).start()
         return _job.copy()
 
 
@@ -356,6 +423,10 @@ def request_sync(db, user, args):
         raise Problem('Недостаточно прав для обновления.',403)
     if task and (not row or task not in json.loads(row['items'])):
         raise Problem('Задачи нет в этом релизе.',404)
+    if args.get('descriptions') is True:
+        if task or not row:
+            raise Problem('Для загрузки описаний выберите подключённый релиз.',404)
+        return _begin([rid],descriptions=True)
     return _begin([rid],task)
 
 

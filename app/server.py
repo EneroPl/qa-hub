@@ -15,8 +15,8 @@ from wsgiref.util import FileWrapper
 
 from .storage import (ROOT, TEMP, DATA, ROLES, database, public_user, matches, password, plan,
                       latest, publish, cleanup, catalog, location, Problem)
-from .reports import LIMIT, TASK, extract, report_csp
-from . import board, planfix
+from .reports import TASK, report_csp
+from . import board, planfix, mdreports as md, regression
 
 WEB = ROOT / 'web'
 PORT = int(os.getenv('QA_PORT', '8180'))
@@ -27,7 +27,8 @@ PLANFIX = os.getenv('QA_PLANFIX_ORIGIN', '').rstrip('/')
 LINK_BASE = os.getenv('QA_LINK_BASE', '').rstrip('/') if EXTERNAL else ''
 REVISION = os.getenv('QA_REVISION', 'local')
 AUTH_COOKIE = '__Host-ygqa' if EXTERNAL else 'ygqa'
-PUBLIC = {'/ui.js', '/ui.css', '/brand.svg', '/board.js','/board.css'}
+PUBLIC = {'/ui.js', '/ui.css', '/brand.svg', '/board.js','/board.css','/markdown.js','/markdown.css'}
+MARKDOWN = 'text/markdown; charset=utf-8'
 attempts = deque()
 guard = threading.Lock()
 upload_slot = threading.BoundedSemaphore(1)
@@ -150,9 +151,11 @@ def redeem(db, args):
 def preview(db, user, env):
     check_role(user, 'tester', 'admin')
     length = int(env.get('CONTENT_LENGTH') or 0)
-    if not 1 <= length <= LIMIT:
-        raise Problem('Поддерживаются HTML-файлы до 64 МиБ.', 413)
+    if not 1 <= length <= md.LIMIT:
+        raise Problem('Поддерживаются Markdown-файлы до 2 МиБ.', 413)
     filename = unquote(env.get('HTTP_X_REPORT_NAME', ''))
+    if not filename.lower().endswith('.md'):
+        raise Problem('Загрузите отчёт в формате .md.')
     token = secrets.token_hex(24)
     temp = TEMP / (token+'.part')
     if not upload_slot.acquire(blocking=False):
@@ -165,10 +168,7 @@ def preview(db, user, env):
                     raise Problem('Загрузка прервалась.')
                 f.write(block)
                 length -= len(block)
-        try:
-            info = extract(temp, filename)
-        except (ValueError, OverflowError) as exc:
-            raise Problem(str(exc)[:200])
+        info = md.extract(temp.read_bytes())
         cleanup(db)
         action, prev = plan(db, info, user)
         if action == 'duplicate':
@@ -211,6 +211,46 @@ def finish(db, user, args, cancel=False):
     return {'ok': True}
 
 
+def new_report(db,user,task,raw,confirmed):
+    info=md.extract(raw,task)
+    db.execute('BEGIN IMMEDIATE')
+    action,previous=plan(db,info,user)
+    if action=='duplicate':
+        return dict(id=previous,action=action)
+    if action=='retest' and not confirmed:
+        raise Problem('Подтвердите ретест заголовком X-QA-Retest: 1.',409)
+    rev=latest(db,task)['rev']+1 if action=='revision' else 1
+    src=TEMP/(secrets.token_hex(24)+'.part')
+    try:
+        src.write_bytes(raw)
+        ident=publish(db,src,info,user['id'],rev)
+    finally:
+        src.unlink(missing_ok=True)
+    return dict(id=ident,action=action,version=info['version'],rev=rev)
+
+
+def cases(db):
+    path=DATA/'cases.json'
+    imported=json.loads(path.read_text('utf-8-sig')) if path.is_file() else []
+    replaced=set()
+    items=[]
+    for group in catalog(db):
+        for r in group['history']:
+            pair=(r['task'],r.get('release'))
+            if r.get('format')!='md' or pair in replaced:
+                continue
+            file=location(db.execute('SELECT sha FROM reports WHERE id=?',(r['id'],)).fetchone()[0])
+            if not file.is_file():
+                continue
+            replaced.add(pair)
+            for c in md.registry(file)['checks']:
+                items.append(dict(id=c['id'],title=c['name'],task=r['task'],taskTitle=r['title'],
+                                  kind='Проверка',pre='\n'.join(filter(None,[c['role'],c['precondition']])),
+                                  actions=c['actions'],expected=c['expected'],smoke=c['smoke'],
+                                  platforms=list(c['cells']),release=r['release']))
+    return items+[c for c in imported if (str(c.get('task')),c.get('release')) not in replaced]
+
+
 class Request:
     def __init__(self, env, start):
         self.env, self.start = env, start
@@ -247,6 +287,32 @@ class Request:
         except (ValueError, RecursionError):
             pass
         raise Problem('Неверный формат запроса.')
+
+    def read_md(self):
+        if self.env.get('CONTENT_TYPE','').split(';')[0].strip().lower()!='text/markdown':
+            raise Problem('Ожидается Content-Type text/markdown.',415)
+        size=int(self.env.get('CONTENT_LENGTH') or 0)
+        if not 0<size<=md.LIMIT:
+            raise Problem('Нужен непустой Markdown до 2 МиБ.',413)
+        raw=self.env['wsgi.input'].read(size)
+        if len(raw)!=size:
+            raise Problem('Загрузка прервалась.')
+        return raw
+
+    def document(self,db,user,match):
+        rid,kind=int(match[1]),match[2]
+        if self.post:
+            check_role(user,'tester','admin')
+            raw=self.read_md()
+            db.execute('BEGIN IMMEDIATE')
+        else:
+            db.execute('BEGIN')
+        data=board.build(db,rid)
+        if self.post:
+            return self.respond(regression.access(db,data,kind,raw,user,self.env.get('HTTP_IF_MATCH')))
+        text,etag,stale=regression.access(db,data,kind)
+        self.headers.extend([('ETag',etag),('X-Plan-Stale',str(int(stale)))])
+        return self.respond(text.encode(),mime=MARKDOWN)
 
     def login(self, db, args):
         login = validate_login(args.get('login'))
@@ -311,6 +377,22 @@ class Request:
                 user = db.execute('SELECT * FROM users WHERE id=1').fetchone()
             if not user:
                 raise Problem('Войдите в сервис.', 401)
+            doc=re.fullmatch(r'/api/releases/([1-9][0-9]{0,9})/regression/(plan|generated|results)\.md',path)
+            if doc:
+                return self.document(db,user,doc)
+            report=re.fullmatch(rf'/api/reports/({TASK})(?:/v([1-9]\d{{0,5}})/r([1-9]\d{{0,8}}))?\.md',path)
+            if report:
+                task,version,rev=report.groups()
+                if self.post:
+                    check_role(user,'tester','admin')
+                    if version:
+                        raise Problem('Версии доступны только для чтения.',405)
+                    return self.respond(new_report(db,user,task,self.read_md(),env.get('HTTP_X_QA_RETEST')=='1'))
+                row=db.execute('SELECT * FROM reports WHERE task=? AND version=? AND rev=?',
+                               (task,version,rev)).fetchone() if version else latest(db,task)
+                if not row or not location(row['sha']).is_file():
+                    raise Problem('Отчёт не найден.',404)
+                return self.respond(md.render(location(row['sha']),json.loads(row['payload'])).encode(),mime=MARKDOWN)
             if self.post:
                 if path == '/api/preview':
                     return self.respond(preview(db,user,env))
@@ -355,18 +437,20 @@ class Request:
                 if path == '/api/invitations':
                     return self.respond(invitations(db,user))
                 if path == '/api/cases':
-                    f = DATA / 'cases.json'
-                    return self.respond(f if f.is_file() else b'[]', mime='application/json; charset=utf-8')
+                    return self.respond(cases(db))
                 m = re.fullmatch(r'/file/(\d+)/(view|download)', path)
                 if m:
                     item = db.execute('SELECT * FROM reports WHERE id=?',(m[1],)).fetchone()
                     if not item or not location(item['sha']).is_file():
                         raise Problem('Файл недоступен.',404)
                     file = location(item['sha'])
+                    markdown=json.loads(item['payload']).get('format')=='md'
                     if m[2] == 'download':
-                        filename = f"{item['task']}-Report-v{item['version']}.html"
+                        filename = f"{item['task']}-Report-v{item['version']}."+('md' if markdown else 'html')
                         self.headers.append(('Content-Disposition',f'attachment; filename="{filename}"'))
                         return self.respond(file, mime='application/octet-stream')
+                    if markdown:
+                        return self.respond(file,mime=MARKDOWN)
                     return self.respond(file, mime='text/html; charset=utf-8',
                                         csp=report_csp(json.loads(item['payload'])['scripts']))
         raise Problem('Страница не найдена.',404)

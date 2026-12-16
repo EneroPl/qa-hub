@@ -30,11 +30,14 @@ async function run() {
       const url = new URL(route.request().url());
       if(url.origin!==origin) return route.abort();
       const key = url.pathname.slice(5);
+      if(key==='releases/22/regression/plan.md')return route.fulfill({contentType:'text/markdown',
+        body:'# Регресс v3.34.0\n\n- [ ] **case-1** <img src=x> Проверка'});
+      if(key==='reports/100001/v1/r1.md')return route.fulfill({contentType:'text/markdown',body:'# QA · Пример\n- Задача: 100001'});
       if(url.pathname.startsWith('/api/') && Object.hasOwn(data,key))
         return route.fulfill({json:data[key], status:data[key] ? 200 : 401});
       const file = url.pathname.slice(1);
       if(file.startsWith('file/'))return route.fulfill({contentType:'text/html',body:'<p>QA</p>'});
-      if(!['ui.js','ui.css','board.js','board.css','brand.svg',''].includes(file) && !file.startsWith('reports/')) return route.abort();
+      if(!['ui.js','ui.css','board.js','board.css','markdown.js','markdown.css','brand.svg',''].includes(file) && !file.startsWith('reports/')) return route.abort();
       return route.fulfill({path:path.join(files, !file||file.startsWith('reports/')?'index.html':file)});
     });
     const check = async (label, sizes=widths)=>{
@@ -136,7 +139,7 @@ async function run() {
       for(const width of [1280,1366,1440,1536,1707,1920]){
         await page.setViewportSize({width,height:900});
         const head=await page.locator('.release-summary').boundingBox();
-        assert.ok(head.y+head.height<=175,'Compact desktop release header at '+width+'px');
+        assert.ok(head.y+head.height<=250,'Release header includes regression summary at '+width+'px');
         const overflow=await lanes.evaluate(el=>el.scrollWidth-el.clientWidth);
         assert.equal(overflow,0,count+' open columns at '+width+'px');
       }
@@ -144,6 +147,20 @@ async function run() {
     data['board/22']={...board,tasks:[entry,board.tasks[2]]};
     await visit('/#releases/22','.ticket');
     await checkBoardFit(5);
+    const planButton=page.locator('.sync-actions [data-act=qa-plan]');
+    await planButton.click();
+    await page.locator('.md-case').waitFor();
+    assert.equal(await page.locator('.md-preview img').count(),0);
+    await page.locator('[data-md=edit]').click();
+    await page.locator('#md-source').press('End');
+    await page.locator('[data-md=view]').click();
+    await page.locator('[data-md=start]').click();
+    assert.equal(await page.locator('[data-md=publish]').isDisabled(),true);
+    await page.locator('.md-case select').selectOption('x');
+    assert.equal(await page.locator('[data-md=publish]').isEnabled(),true);
+    await check('run',[320,390,768,1366]);
+    await page.locator('.md-case select').selectOption(' ');
+    await page.keyboard.press('Escape');
     board.columns={tasks:['Разработка','Очередь разработки','Выполненная','Архив','Согласование'],bugs:['В работе','Завершенная']};
     data['board/22']=board;
     data['board/21']={...board,...data.me.releases[1],tasks:[{...entry,status:'Архив',issues:[],report:null,
@@ -310,6 +327,11 @@ async function run() {
     data.me.user=sample;
     await visit('/#releases/22','.ticket');
     assert.equal(await page.locator('.ticket button, [data-act=qa-sync], [data-act=upload]').count(),0);
+    await planButton.click();
+    await page.locator('.md-case').waitFor();
+    assert.equal(await page.locator('[data-md=edit],[data-md=start],[data-md=save]').count(),0);
+    assert.equal(await page.locator('[data-md=copy],[data-md=download]').count(),2);
+    await page.keyboard.press('Escape');
     await page.locator('.m-untested').click();
     assert.equal(await page.locator('.ticket').count(),1);
     data.me={...data.me,user:owner,releases:[],sources:[22,23],sync:{error:'Нет связи с Planfix'}};

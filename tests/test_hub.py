@@ -40,11 +40,30 @@ class Browser:
         return json.loads(raw) if self.headers['Content-Type'].startswith('application/json') else raw
 
     def preview(self, version=1, title='Отчёт', code=200, name=None):
-        item=dict(full=True,task='901',title=title,version=version,date='2026-12-16',
-                  checks=[dict(id='a')],issues=[dict(id=1),dict(id=2,technical=True),dict(id=3,incidental=True)])
-        page='<html><script>top.location="/bad"</script><script id="registry" type="application/json">'+json.dumps(item)+'</script></html>'
+        page=f"""# QA · {title}
+- Задача: 901
+- Версия: {version}
+- Дата: 2026-12-16
+- Релиз: v2.10.0
+- Вердикт: fix
+
+## Проверка A · Вход
+- Шаги: Войти
+- Ожидание: Календарь открыт
+- Платформы: pc=pass, mobile=fail
+
+## Баг B1 · Кнопка
+- Описание: Не видно кнопку
+- Проверка: A
+
+## Техническое B2 · Лог
+- Описание: Текст
+
+## Попутно B3 · Опечатка
+- Описание: Текст
+"""
         return self.request('/api/preview',page.encode(),code,
-                            {'HTTP_X_REPORT_NAME':name or f'901-Report-v{version}.html'})
+                            {'HTTP_X_REPORT_NAME':name or f'901-Report-v{version}.md'})
 
     def publish(self, stage, code=200, confirmed=True):
         return self.request('/api/publish',dict(action=stage['action'],token=stage['token'],confirmed=confirmed),code)
@@ -102,7 +121,7 @@ class CatalogTests(unittest.TestCase):
         row=reader.request('/api/reports')[0]
         self.assertEqual((row['bugs'],row['side'],row['technical'],row['author']),(1,1,1,'qa1'))
         data=reader.request('/file/1/view')
-        self.assertIn("script-src 'none'",reader.headers['Content-Security-Policy'])
+        self.assertIn('text/markdown',reader.headers['Content-Type'])
         self.assertEqual(data,reader.request('/file/1/download'))
         self.assertIn('attachment',reader.headers['Content-Disposition'])
         self.owner.request('/api/users',dict(id=2,role='viewer',active=False))
@@ -135,6 +154,7 @@ class CatalogTests(unittest.TestCase):
         c=self.owner
         c.preview(name='../901-Report-v1.html',code=400)
         c.preview(name='901-Report-v3.html',code=400)
+        c.request('/api/preview',b'not a report',422,{'HTTP_X_REPORT_NAME':'report.md'})
         c.request('/api/preview',b'not a report',400,{'HTTP_X_REPORT_NAME':'901-Report-v1.html'})
         s=c.preview()
         c.request('/api/cancel',dict(token=s['token']))

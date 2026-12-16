@@ -82,7 +82,7 @@ function dismissMenu(){
   $('.user')?.setAttribute('aria-expanded','false');
   menu.remove()
 }
-dlg.addEventListener('click',e=>{if(e.target===dlg&&e.clientX<dlg.getBoundingClientRect().left)dlg.close()});
+dlg.addEventListener('click',e=>{if(e.target===dlg&&dlg.classList.contains('drawer')&&e.clientX<dlg.getBoundingClientRect().left)dlg.close()});
 dlg.onclose=()=>{
   if(staged?.token&&staged.action!=='duplicate')api('cancel',{token:staged.token}).catch(()=>{});
   staged=null
@@ -118,9 +118,9 @@ function historyPanel(r){
    <div>${r.history.map((v,i)=>`<div class="between history"><div><a class="name" href="${link(v)}">v${v.version}${v.rev>1?' · редакция '+v.rev:''}${i?'':' · текущая'}</a>
      <div class="light">${v.legacy?'Архив':date(v.day)} · ${esc(v.author)} · ${size(v.size)}</div></div>
      <div class="row"><button data-act="copy" data-url="${link(v)}" class="small-btn" aria-label="Скопировать ссылку" title="Копировать ссылку">${icon('link')}</button>
-     <a class="small-btn" href="/file/${v.id}/download" aria-label="Скачать v${v.version}" title="Скачать HTML">${icon('download')}</a></div></div>`).join('')}</div>`,true)
+     <a class="small-btn" href="/file/${v.id}/download" aria-label="Скачать v${v.version}" title="Скачать исходный файл">${icon('download')}</a></div></div>`).join('')}</div>`,true)
 }
-function viewer(){
+async function viewer(){
   const [, ,task,v,rev]=location.pathname.split('/');
   const group=byTask(task);
   const r=group?.history.find(x=>(!v||v==='v'+x.version)&&(!rev||rev==='r'+x.rev));
@@ -130,15 +130,18 @@ function viewer(){
     <button class="version" data-act="history" data-task="${task}">${icon('history')}№${task} · v${r.version}${r.rev>1?' / '+r.rev:''}</button>
     <span class="current">${esc(group.title)}</span>
     <button data-act="copy" data-url="${link(r)}" class="btn" aria-label="Скопировать ссылку">${icon('link')}<span>Ссылка</span></button>
-    <a href="/file/${r.id}/download" class="btn" aria-label="Скачать отчёт">${icon('download')}<span>Скачать</span></a></div>
-    ${r.legacy?'<div class="info">Архивный формат. Для этой версии интерактивные функции отключены.</div>':''}
-    <iframe title="Отчёт QA" sandbox="allow-scripts allow-downloads allow-popups allow-modals" allow="clipboard-write" referrerpolicy="no-referrer" src="/file/${r.id}/view"></iframe></div>`
+    <a href="/api${link(r)}.md" download="${task}-v${r.version}.md" class="btn" aria-label="Скачать отчёт">${icon('download')}<span>Скачать</span></a></div>
+    <div class="reading-area"><article class="md-preview">Загрузка…</article></div>
+    </div>`;
+  const article=$('.md-preview');
+  const doc=await fetchMarkdown('/api'+link(r)+'.md');
+  if(article.isConnected)article.innerHTML=renderMarkdown(doc.text)
 }
 
 function showUpload(){
-  modal('Загрузить отчёт',`<label for="file" class="drop">${icon('upload')}<h3>Перетащите HTML сюда</h3>
-  <span class="text-btn">или выберите файл</span></label><input type="file" id="file" accept=".html,text/html">
-  <span class="muted">Один отчёт из генератора QA до 64 МиБ. Например, 100001-Report-v1.html.</span>${msg}`);
+  modal('Загрузить отчёт',`<label for="file" class="drop">${icon('upload')}<h3>Перетащите Markdown сюда</h3>
+  <span class="text-btn">или выберите файл</span></label><input type="file" id="file" accept=".md,text/markdown">
+  <span class="muted">Отчёт QA в формате .md до 2 МиБ. Номер задачи и версию прочитаем из документа.</span>${msg}`);
   const drop=$('.drop',dlg);
   drop.ondragover=e=>{e.preventDefault();drop.classList.add('hover')};
   drop.ondragleave=()=>drop.classList.remove('hover');
@@ -147,7 +150,7 @@ function showUpload(){
 }
 async function preview(file){
   if(!file)return;
-  if(file.size>64*1048576)throw Error('Файл больше 64 МиБ.');
+  if(!/\.md$/i.test(file.name)||file.size>2*1048576)throw Error('Нужен файл .md до 2 МиБ.');
   modal('Проверка файла',`<p>${esc(file.name)} · ${size(file.size)}</p>${msg}`);
   const holder=$('.inside',dlg);
   const r=await api('preview',file,{'X-Report-Name':encodeURIComponent(file.name),'Content-Type':'application/octet-stream'});
@@ -601,7 +604,7 @@ async function route(){
       await checksPage(nav)
     }else{
       const result=await api('reports');if(nav!==navigation)return;
-      reports=result;viewer()
+      reports=result;await viewer()
     }
   }catch(e){
     if(nav===navigation&&!$('#login'))app.innerHTML=`<div class="empty"><h2>Не удалось открыть страницу</h2><p>${esc(e.message)}</p><a href="/">На главную</a></div>`
