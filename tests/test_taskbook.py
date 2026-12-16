@@ -55,6 +55,37 @@ class TaskbookTests(unittest.TestCase):
             time.sleep(.02)
         self.fail('Taskbook refresh did not finish')
 
+    def test_testing_columns_and_personal_priority(self):
+        self.user.request(SUB,ON)
+        def stage(status):
+            self.sync()
+            rows=self.user.request(BOOK)['tasks']
+            self.assertEqual(len(rows),1)
+            self.assertEqual(rows[0]['qaStatus'],status)
+            return rows[0]
+        self.task['subtasks'].append(self.test)
+        stage('Ожидание')
+        self.test.update(status='В работе')
+        stage('Тестирую')
+        self.dev.update(status='Выполненная',done=True)
+        self.test.update(status='Очередь')
+        stage('На тест')
+        self.test.update(status='В ретест')
+        stage('На ретест')
+        bug=dict(id=703,name='Bug: Ширина',status='На ревью',done=False)
+        self.test.update(done=True,status='Выполненная',children=[bug])
+        self.assertEqual(stage('Ожидание')['bugCounts'],{'На ревью':1})
+        bug.update(done=True,status='Выполненная')
+        stage('Проверено')
+        self.task['subtasks'].append(dict(id=602,name='Тест: Второй',status='В ретест',done=False))
+        stage('На ретест')
+        sample=dict(self.task,assignments={'601':{'id':'user:7'},'602':{'id':'user:8'}})
+        card=taskbook.card(dict(id=800,tag='v3.34.0'),'901',sample,0,'user:7')
+        self.assertTrue(card['personal'])
+        self.assertEqual(card['qaStatus'],'Проверено')
+        sample['treeLoaded']=False
+        self.assertEqual(taskbook.card(dict(id=800,tag='v3.34.0'),'901',sample,0)['qaStatus'],'Ожидание')
+
     def test_scoped_refresh_queued_and_partial_failure(self):
         self.user.request(SYNC,{},409)
         self.members.update({'902':self.task,'903':self.task})

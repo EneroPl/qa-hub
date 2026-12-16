@@ -160,8 +160,18 @@ def connection_batch():
             conn.close()
 
 
-def fetch(rid, *, release=False, offset=None, children=False):
+_request_lock = threading.Lock()
+
+
+def request_slot():
+    """Space Planfix calls across both background sync and requested context reads."""
     global _last
+    with _request_lock:
+        time.sleep(max(0, 1.1 - (time.monotonic() - _last)))
+        _last = time.monotonic()
+
+
+def fetch(rid, *, release=False, offset=None, children=False):
     if isinstance(rid,tuple):
         if not 1<=len(rid)<=PAGE_SIZE or release or children or offset!=0:
             raise Problem('Некорректный пакет задач.')
@@ -170,8 +180,7 @@ def fetch(rid, *, release=False, offset=None, children=False):
         rid = release_id(rid)
     # Only retry interrupted reads. A status, validation or certificate error is definitive.
     for attempt in range(3):
-        time.sleep(max(0, 1.1 - (time.monotonic() - _last)))
-        _last = time.monotonic()
+        request_slot()
         if not getattr(_batch,'personal',False):
             with _lock:
                 _job['requests']=_job.get('requests',0)+1

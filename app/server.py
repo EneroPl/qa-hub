@@ -16,8 +16,8 @@ from wsgiref.util import FileWrapper
 from .storage import (ROOT, TEMP, ROLES, database, public_user, matches, password, plan,
                       latest, publish, cleanup, catalog, location, Problem)
 from .mdreports import TASK
-from . import media
-from . import board, planfix, mdreports as md, regression, storage, compact, inbox, quality, taskbook, follows
+from . import media, kitmaterials, kitresume
+from . import board, planfix, mdreports as md, regression, storage, compact, inbox, quality, taskbook, follows, taskcontext
 
 WEB = ROOT / 'web'
 PORT = int(os.getenv('QA_PORT', '8180'))
@@ -499,7 +499,16 @@ class Request:
             with database() as db:
                 if self.post:
                     db.execute('BEGIN IMMEDIATE')
-                return self.documents(db,codex_user(db,token))
+                user=codex_user(db,token)
+                retest=kitresume.ROUTE.fullmatch(path)
+                if retest:
+                    return kitresume.resume(self,db,user['id'],*retest.groups())
+                materials=kitmaterials.ROUTE.fullmatch(path)
+                if materials:
+                    return kitmaterials.serve(self,db,user['id'],*materials.groups())
+                return self.documents(db,user)
+        if path.startswith('/api/kit/'):
+            raise Problem('Подключите QA Kit к своему аккаунту QA Hub.',401)
         if self.post and path=='/api/codex/pair':
             if (env.get('HTTP_X_QA_PAIR')!='1' or env.get('HTTP_ORIGIN') or env.get('HTTP_COOKIE') or
                     env.get('CONTENT_TYPE','').split(';')[0].strip()!='application/json'):
@@ -564,6 +573,10 @@ class Request:
                 if path == '/api/preview':
                     return self.respond(preview(db,user,env))
                 args = self.body()
+                request=kitresume.REGISTER.fullmatch(path)
+                if request:
+                    check_role(user,'tester','admin')
+                    return self.respond(kitresume.register(db,user['id'],int(request[1]),request[2],args))
                 if path == '/api/taskbook/sync':
                     return self.respond(planfix.request_book(db,user),202)
                 if path == '/api/taskbook/subscription':
@@ -642,11 +655,19 @@ class Request:
                     args=parse_qs(env.get('QUERY_STRING',''))
                     return self.respond(quality.report(db,int(m[1]),int(m[2]) if m[2] else None,
                                         args.get('period',['all'])[0],args.get('kind',['all'])[0]))
+                context = re.fullmatch(r'/api/board/([1-9][0-9]{0,9})/([1-9][0-9]{0,9})/test-context',path)
+                if context:
+                    if env.get('HTTP_X_QA')!='1':
+                        raise Problem('Откройте запрос на тест из задачи в QA Hub.',403)
+                    check_role(user,'tester','admin')
+                    return self.respond(taskcontext.load(db,int(context[1]),context[2],user['id']))
                 m = re.fullmatch(r'/api/board/([1-9][0-9]{0,9})(?:/([1-9][0-9]{0,9}))?',path)
                 if m:
                     db.execute('BEGIN')
                     data=board.build(db,int(m[1]),m[2])
                     taskbook.membership(db,user['id'],data,m[2])
+                    if m[2] and user['role'] in ('tester','admin'):
+                        data['requestStamp']=kitresume.stamp(data)
                     return self.respond(data)
                 if path == '/api/reports':
                     return self.respond(catalog(db))
@@ -676,7 +697,7 @@ class Request:
         raise Problem('Страница не найдена.',404)
 
     def documents(self,db,user):
-        # This is the entire allowlist for X-QA-Codex, even when cookies are also sent.
+        # Besides personal retests and materials, a Codex key grants only these document routes.
         path,env=self.path,self.env
         if path=='/api/reports/media' and self.post:
             check_role(user,'tester','admin')
@@ -707,7 +728,7 @@ class Request:
         report=re.fullmatch(rf'/api/reports/({TASK})(?:/v([1-9]\d{{0,5}})/r([1-9]\d{{0,8}}))?\.md',path)
         if not report:
             if 'HTTP_X_QA_CODEX' in env:
-                raise Problem('Ключ Codex разрешает только операции с документами и чтение состава релиза.',403)
+                raise Problem('Ключ Codex разрешает только работу с документами, составом релиза и своими материалами.',403)
             raise Problem('Страница не найдена.',404)
         task,version,rev=report.groups()
         if self.post:

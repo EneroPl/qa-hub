@@ -129,6 +129,7 @@ function refreshLive(){
     if(document.hidden)return;
     if(dlg.open||$('.menu,.panning'))return refreshLive();
     updateBells();
+    if($('.book-side')&&board?.tasks.length)return showBookSidebar(board.id,board.tasks[0].id);
     if(!$('.taskbook'))return;
     const rev=bookRequest;
     try{
@@ -241,25 +242,126 @@ function trackBookSync(job,nav){
   },1400)
 }
 
+const qaColumns=[
+  ['На ретест','danger','sync'],['Тестирую','work','play'],['На тест','review','test'],
+  ['Ожидание','pause','pause'],['Проверено','done','ok']
+];
+const noBookTest='Без тестовой подзадачи';
+let bookSearch='',bookState='',bookSideTop=0;
+function bookIdentity(){
+  if(bookOwner===me.id)return;
+  bookOwner=me.id;bookFilter='unread';bookMobile='tasks';bookFolded=false;
+  bookSearch=bookState='';bookData=null;bookSideTop=0
+}
+const bookStates=t=>t.tests.length?t.tests:[noBookTest];
+function matchingTasks(tasks){
+  const q=bookSearch.trim().replace(/^№\s*/,'').toLowerCase();
+  return tasks.filter(t=>(!bookState||bookStates(t).includes(bookState))&&
+    (!q||[t.id,t.name,t.tag].join(' ').toLowerCase().includes(q)||t.testIds?.some(id=>String(id)===q)))
+}
+function bookControls(tasks){
+  const states=[...new Set(tasks.flatMap(bookStates))];
+  const order=['В ретест','На ретест','В работе','На тест','Очередь','На паузе','На ревью','Выполненная','Завершенная'];
+  const rank=s=>s===noBookTest?99:order.includes(s)?order.indexOf(s):90;
+  states.sort((a,b)=>rank(a)-rank(b)||a.localeCompare(b,'ru'));
+  if(!states.includes(bookState))bookState='';
+  return `<div class="qa-find">
+    <label>${icon('search')}<input type="search" placeholder="Номер или название задачи" aria-label="Найти задачу" value="${esc(bookSearch)}"></label>
+    <label>${icon('filters')}<select aria-label="Статус тестирования"><option value="">Все статусы тестирования</option>
+      ${states.map(s=>`<option ${bookState===s?'selected':''}>${esc(s)}</option>`).join('')}</select></label>
+    <button class="text-btn" type="button" hidden>Сбросить фильтры</button>
+  </div>`
+}
+function connectBookFilters(scope,tasks,paint){
+  const root=$('.qa-find',scope),input=$('input',root),select=$('select',root),reset=$('button',root);
+  function refresh(){
+    reset.hidden=!bookSearch&&!bookState;
+    const rows=matchingTasks(tasks);
+    $('.book-total',scope).textContent=rows.length;
+    paint(rows)
+  }
+  input.oninput=()=>{bookSearch=input.value;refresh()};
+  select.onchange=()=>{bookState=select.value;refresh()};
+  reset.onclick=()=>{bookSearch=bookState=input.value=select.value='';refresh();input.focus()};
+  input.onkeydown=e=>{if(e.key==='Enter'){e.preventDefault();const first=matchingTasks(tasks)[0];if(first)location.hash=taskLink(first)}};
+  refresh()
+}
+function bookSidebar(root,tasks,release,id){
+  if(!root?.isConnected)return;
+  if(!tasks.length){root.hidden=true;return}
+  root.hidden=false;
+  root.innerHTML=`<div class="between"><h2>Мои задачи <small class="book-total"></small></h2></div>${bookControls(tasks)}<div class="book-list"></div>`;
+  const list=$('.book-list',root);
+  connectBookFilters(root,tasks,rows=>{
+    list.innerHTML=qaColumns.map(([label])=>{
+      const group=rows.filter(t=>t.qaStatus===label);
+      if(!group.length)return '';
+      return (bookState?'':`<h3>${label} · ${group.length}</h3>`)+group.map(t=>
+        `<a href="${taskLink(t)}" ${t.id===id&&t.release===release?'aria-current="page"':''}>
+          <small>№${t.id} · ${esc(t.tag)}</small><span>${esc(t.name)}</span>
+          ${t.openBugs?`<b title="Открытых багов — ${t.openBugs}">${icon('bug')}${t.openBugs}</b>`:''}</a>`).join('')
+    }).join('')||'<p class="muted">Подходящих задач нет</p>'
+  });
+  list.scrollTop=bookSideTop;
+  const current=$('[aria-current]',list);
+  if(current&&list.clientHeight){
+    const rect=current.getBoundingClientRect(),box=list.getBoundingClientRect();
+    if(rect.top<box.top||rect.bottom>box.bottom)list.scrollTop+=rect.top-box.top-30
+  }
+  list.onscroll=()=>{bookSideTop=list.scrollTop}
+}
+async function showBookSidebar(release,id){
+  bookIdentity();
+  const root=$('.book-side');
+  if(!root)return;
+  if(bookData)bookSidebar(root,bookData.tasks,release,id);
+  try{
+    const next=await readTaskbook(bookFilter);
+    if(!root.isConnected||dlg.open||root.contains(document.activeElement))return;
+    bookData=next;
+    bookSidebar(root,next.tasks,release,id)
+  }catch{if(!bookData&&root.isConnected)root.hidden=true}
+}
+function bookBugGroups(t){
+  const groups=new Map();
+  for(const b of t.planfixIssues||[]){
+    if(!groups.has(b.status))groups.set(b.status,[]);
+    groups.get(b.status).push(b)
+  }
+  const count=(t.planfixIssues||[]).length;
+  return `<section class="box book-bugs">
+    <div class="between wrapline"><h2>Баги Planfix · ${count}</h2><span class="muted">Открыто · ${(t.planfixIssues||[]).filter(b=>!b.done).length}</span></div>
+    <div class="kit-brief" hidden></div>
+    ${[...groups].sort((a,b)=>Number(a[1].every(b=>b.done))-Number(b[1].every(b=>b.done))).map(([stage,bugs])=>
+      `<section><h3>${esc(stage)} · ${bugs.length}</h3>${bugs.map(b=>{
+        const id=/^pf-task-(\d+)$/.exec(b.key)?.[1];
+        return `<details><summary>${esc(b.code)} · ${esc(b.title)}</summary>
+          <p>${esc(b.description||'В снимке нет описания.')}</p>
+          ${id?pfButton(id,'Открыть в Planfix'):''}
+          ${(b.reports||[]).map(r=>`<a class="pf-link" href="${link(r)}">Отчёт QA v${r.version}</a>`).join('')}</details>`
+      }).join('')}</section>`).join('')||'<p class="muted">Багов в текущем снимке нет.</p>'}
+  </section>`
+}
+
 function bookTicket(t){
   const test=t.tests.length?'Тест · '+t.tests.join(' · '):'Без тестов';
-  const tone=t.tests.some(s=>/ретест/i.test(s))?'reopened':
-    t.tests.length&&t.tests.every(s=>/^(заверш|выполн)/i.test(s))?'ready':'untested';
+  const tone=t.qaStatus==='На ретест'?'reopened':t.qaStatus==='Проверено'?'ready':'untested';
   const details=t.development.map(d=>'№'+d.id+' · '+d.status).join('\n');
   return `<article class="ticket" data-task="${t.id}"><a draggable="false" href="${taskLink(t)}">
     <div class="ticket-no" title="${esc(details)}">${t.automatic?'<span title="Автоподписка из Planfix">'+icon('bell')+'</span>':icon('test')}№${t.id}<span>${esc(t.tag)}</span>${icon('next')}</div>
     <strong>${esc(t.name)}</strong>
     <span class="readiness ${tone}">${icon(tone==='ready'?'ok':tone==='reopened'?'sync':'dot')}${esc(test)}</span>
-    ${!t.development.length?'<span class="muted">Нет подзадачи разработки</span>':''}
+    ${t.observing||t.personal?'<span class="muted">'+(t.personal?'Мои проверки':'Наблюдаю')+'</span>':''}
+    ${t.testIds?.length>1?`<small>Завершено тестов · ${t.testDone} из ${t.testIds.length}</small>`:''}
+    ${t.qaReason?`<small class="muted">${esc(t.qaReason)}</small>`:''}
+    ${Object.keys(t.bugCounts||{}).length?`<div class="book-bug-counts">${Object.entries(t.bugCounts).map(([s,n])=>`<small>${esc(s)} · ${n}</small>`).join('')}</div>`:''}
     ${t.openBugs?`<div class="bug-breakdown"><span class="pf-open">${icon('bug')}Открыто · ${t.openBugs}</span></div>`:''}
   </a></article>`
 }
 
 function personalLanes(tasks){
-  const groups=new Map(['Очередь','В работе','На паузе','На ревью','Выполненная'].map(name=>[name,[]]));
-  for(const t of tasks)groups.get(t.status).push(t);
-  return `<div class="lanes" role="region" aria-label="Статусы разработки в Planfix">${[...groups].map(([name,group],i)=>{
-    const [,tone,symbol]=laneStyle(name,'status');
+  return `<div class="lanes" role="region" aria-label="Этапы тестирования">${qaColumns.map(([name,tone,symbol],i)=>{
+    const group=tasks.filter(t=>(t.qaStatus||'Ожидание')===name);
     return `<section data-lane="${esc(name)}" class="lane ${tone}${group.length?'':' vacant'}">
       <h3><button type="button" class="lane-toggle" data-act="qa-toggle" aria-controls="personal-${i}">
         ${icon(symbol)}<span class="lane-label">${esc(name)}</span><b>${group.length}</b>${icon('collapse')}</button></h3>
@@ -319,6 +421,7 @@ function renderTaskbook(data){
   const el=$('.taskbook');
   if(!el)return;
   const left=$('.lanes',el)?.scrollLeft||0,scroll=$('.notices',el)?.scrollTop||0,y=window.scrollY;
+  const typing=document.activeElement?.matches('.qa-find input'),caret=typing?document.activeElement.selectionStart:0;
   const offsets=new Map([...el.querySelectorAll('.lane')].map(l=>[l.dataset.lane,$('.lane-body',l).scrollTop]));
   bookData=data;
   taskbookBadge(data.unread);
@@ -330,34 +433,37 @@ function renderTaskbook(data){
     <button data-act="book-tab" data-view="news" aria-pressed="${bookMobile==='news'}">Хроника <b>${data.unread}</b></button></div>`;
   el.innerHTML=`${data.tasks.length?mobile+chronicle(data):''}
     <section class="my-tasks">
-      <div class="book-head"><h1>Мои задачи <b class="count">${data.tasks.length}</b></h1>
+      <div class="book-head"><h1>Мои задачи <b class="count book-total">${data.tasks.length}</b></h1>
         ${data.tasks.length?`<div class="lane-actions">${button('qa-fold-empty','Свернуть пустые','fold','text-btn')}${button('qa-unfold','Развернуть все','unfold','text-btn')}</div>`:''}
       </div>
       ${data.tasks.length?`${data.stale.length?`<p class="error">Последняя сверка не удалась для ${esc(data.stale.join(', '))}. Показаны сохранённые данные.</p>`:''}
-      <div id="kanban">${personalLanes(data.tasks)}</div>`:
+      ${bookControls(data.tasks)}<p class="muted book-none" hidden>Подходящих задач нет</p><div id="kanban"></div>`:
       `<div class="box book-welcome"><div>${icon('bell')}</div><h2>${session.autoFollow?.enabled?'Назначенных задач пока нет':'Подпишитесь на первую задачу'}</h2>
         <p>${session.autoFollow?.enabled?'Назначенные вам тесты появятся здесь после синхронизации с Planfix. ':''}Нажмите колокольчик на карточке релиза, чтобы добавить задачу вручную.</p>
         <a class="btn primary" href="#releases">${icon('board')}Выбрать задачу в релизе</a></div>`}
     </section>`;
   if(!data.tasks.length)return;
   paintBookSync();
-  const folded=foldedLanes();
-  for(const lane of el.querySelectorAll('.lane')){
-    setFolded(lane,folded.has(lane.dataset.lane));
-    $('.lane-body',lane).scrollTop=offsets.get(lane.dataset.lane)||0
-  }
-  const lanes=$('.lanes',el);
-  enableLanePan(lanes);
-  updateLaneTools();
-  lanes.scrollLeft=left;
+  connectBookFilters(el,data.tasks,rows=>{
+    $('#kanban',el).innerHTML=personalLanes(rows);
+    $('.book-none',el).hidden=!!rows.length;
+    const folded=foldedLanes();
+    for(const lane of el.querySelectorAll('.lane')){
+      setFolded(lane,folded.has(lane.dataset.lane));
+      $('.lane-body',lane).scrollTop=offsets.get(lane.dataset.lane)||0
+    }
+    const lanes=$('.lanes',el);
+    enableLanePan(lanes);
+    updateLaneTools();
+    lanes.scrollLeft=left
+  });
+  if(typing){const input=$('.qa-find input',el);input.focus({preventScroll:true});input.setSelectionRange(caret,caret)}
   $('.notices',el).scrollTop=scroll;
   window.scrollTo(0,y)
 }
 
 async function taskbookPage(nav){
-  if(bookOwner!==me.id){
-    bookOwner=me.id;bookFilter='unread';bookMobile='tasks';bookFolded=false
-  }
+  bookIdentity();
   const data=await readTaskbook(bookFilter);
   if(nav!==navigation)return;
   bookSync=null;

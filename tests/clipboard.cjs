@@ -21,40 +21,145 @@ async function checkQaKit(page,root){
   const methods=[];
   await page.route('**/api/me',r=>r.fulfill({json:{user:{id:1,name:'QA',role:'tester'},releases:[release]}}));
   await page.route('**/api/board/80/901',r=>{methods.push(r.request().method());return r.fulfill({json:release})});
+  let calls=0,denied=false;
+  const materials={ref:'ab'.repeat(16),rid:80,task:'901',tag:release.tag,expires:Math.floor(Date.now()/1000)+86400};
+  await page.route('**/api/board/80/901/test-context',r=>{
+    calls++;
+    assert.equal(r.request().headers()['x-qa'],'1');
+    return denied?r.fulfill({status:502,json:{error:'Недоступно'}}):r.fulfill({json:{
+      id:'901',title:'Поиск',description:'Основная постановка\n<img src=x>',materials,images:[{id:'IMG-01',name:'Кадр',mime:'image/png',size:50}],warnings:[]}})
+  });
   await page.goto(root+'/#releases/80/901?from=taskbook');
-  const copy=page.locator('.kit-copy'),preview=page.locator('#kit-selection textarea');
+  const copy=page.locator('.kit-copy'),preview=page.locator('.kit-preview textarea');
   const clipboard=()=>page.evaluate(async()=> (await navigator.clipboard.readText()).replace(/\r/g,''));
-  await page.locator('.kit-toggle').click();
-  assert.equal(await page.locator('#kit-selection img').count(),0);
-  const boxes=page.locator('#kit-selection input');
+  await page.locator('.kit-generate').click();
+  await page.locator('.kit-preview summary').click();
+  assert.equal(await page.locator('.kit-dialog img').count(),0);
+  const boxes=page.locator('.kit-items input'),context=page.locator('.kit-include input'),env=page.locator('#kit-env');
   assert.equal(await boxes.count(),2);
+  assert.equal(await page.locator('.kit-items :checked').count(),2);
+  assert(!await context.isChecked());
+  assert.equal(calls,0);
   const text=await preview.inputValue();
-  for(const value of ['№901','v0.1.0','Поиск','№45 · На тест','№46 · В ретест','> Текст <script> в поле\n> Строка два',
+  for(const value of ['№901','v0.1.0','№45 · На тест','№46 · В ретест','> Текст <script> в поле\n> Строка два',
                        'Описание отсутствует','вердикт'])assert(text.includes(value),value);
-  assert(!/Unrelated|Excluded|Closed|Duplicate|Checklist item/.test(text));
+  assert(!/Поиск|Unrelated|Excluded|Closed|Duplicate|Checklist item/.test(text));
+  const backend=page.locator('#kit-backend'),branch=page.locator('#kit-branch'),backBranch=page.locator('#kit-backend-branch');
+  const options=['stage','canary','develop','Свой вариант'];
+  for(const select of [env,backend])assert.deepEqual(await select.locator('option').allTextContents(),options);
+  assert.equal(await env.inputValue(),'stage');
+  assert(text.includes('Целевое окружение — stage.'));
+  assert(!await branch.isVisible()&&!await backend.isVisible()&&!await backBranch.isVisible());
   for(const width of [320,390,768,1280]){
     await page.setViewportSize({width,height:810});
-    assert(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1),'overflow '+width)
+    assert(await page.locator('.kit-dialog').evaluate(el=>el.scrollWidth<=el.clientWidth+1&&el.scrollHeight<=el.clientHeight+1),'overflow '+width)
   }
   await copy.click();
-  await page.getByText('Задание скопировано.',{exact:false}).waitFor();
+  await page.getByText('Запрос скопирован.').waitFor();
   assert.equal(await clipboard(),text);
+  await page.locator('.kit-all').click();
+  assert(await copy.isDisabled());
+  await page.locator('.kit-all').click();
   await boxes.first().uncheck();
   assert(!(await preview.inputValue()).includes('№45'));
-  await boxes.last().uncheck();
-  assert(await copy.isDisabled());
-  await boxes.first().check();
+  await env.selectOption('canary');
+  await context.check();
+  await page.locator('.kit-context').filter({hasText:'Изображений — 1'}).waitFor();
+  assert.equal(calls,1);
+  assert(!(await preview.inputValue()).includes('iVBOR'));
   await copy.click();
-  await page.getByText('Задание скопировано.',{exact:false}).waitFor();
+  await page.getByText('Запрос скопирован.').waitFor();
+  const full=await clipboard();
+  for(const value of ['canary','## Контекст основной задачи №901','> Поиск','> Основная постановка\n> <img src=x>','QA-Hub-Materials: '+materials.ref,'> IMG-01 · Кадр · PNG · 50 Б','№46'])assert(full.includes(value),value);
+  assert.equal(full,await preview.inputValue());
+  assert(!/№45|base64|data:image|https?:|\/api\//.test(full));
+  await context.uncheck();
+  await env.selectOption('custom');
+  assert(await copy.isDisabled());
+  assert(await branch.isVisible()&&await backend.isVisible()&&!await backBranch.isVisible());
+  await branch.fill('   ');
+  assert(await copy.isDisabled());
+  await branch.fill('feature/inbox-123');
+  assert((await preview.inputValue()).includes('Фронтенд — ветка «feature/inbox-123». Бэкенд — окружение stage.'));
+  for(const target of ['canary','develop','stage']){
+    await backend.selectOption(target);
+    assert((await preview.inputValue()).includes('Бэкенд — окружение '+target+'.'));
+    assert(!await backBranch.isVisible())
+  }
+  await backend.selectOption('custom');
+  assert(await backBranch.isVisible()&&await copy.isDisabled());
+  await backBranch.fill('  ');
+  assert(await copy.isDisabled());
+  await backBranch.fill(' fix/api-42 ');
+  const pair=await preview.inputValue();
+  assert(pair.includes('Фронтенд — ветка «feature/inbox-123». Бэкенд — ветка «fix/api-42».'));
+  for(const [width,height] of [[320,568],[390,844],[600,340],[768,750],[1366,768]]){
+    await page.setViewportSize({width,height});
+    assert(await page.locator('.kit-dialog').evaluate(box=>{
+      const body=box.querySelector('.kit-body'),cta=box.querySelector('.kit-copy').getBoundingClientRect();
+      return box.scrollWidth<=box.clientWidth+1&&body.scrollWidth<=body.clientWidth+1&&
+             cta.bottom<=innerHeight&&cta.top>=0
+    }),'custom branch overflow '+width)
+  }
+  await copy.click();
+  await page.getByText('Запрос скопирован.').waitFor();
+  assert.equal(await clipboard(),pair);
+  await backend.selectOption('canary');
+  assert(!await backBranch.isVisible());
+  assert(!(await preview.inputValue()).includes('fix/api-42'));
+  await env.selectOption('develop');
+  assert(!await backend.isVisible()&&!await branch.isVisible()&&!await backBranch.isVisible());
+  assert((await preview.inputValue()).includes('Целевое окружение — develop.'));
+  assert(!/feature\/inbox|fix\/api|Бэкенд|canary/.test(await preview.inputValue()));
+  await env.selectOption('custom');
+  await backend.selectOption('stage');
+  await branch.fill('qa-123');
+  await copy.click();
+  await page.getByText('Запрос скопирован.').waitFor();
   const one=await clipboard();
   assert.equal(one,await preview.inputValue());
-  assert(!one.includes('№46'));
+  assert(one.includes('qa-123')&&!/base64|Основная постановка|canary|QA-Hub-Materials|IMG-01/.test(one));
+  await page.keyboard.press('Escape');
+  await page.locator('.kit-generate').click();
+  assert(!await context.isChecked());
+  assert.equal(await env.inputValue(),'stage');
+  assert.equal(await branch.inputValue(),'');
+  assert.equal(await backBranch.inputValue(),'');
+  denied=true;
+  await context.check();
+  await page.locator('.kit-context').filter({hasText:'Недоступно'}).waitFor();
+  assert(await copy.isDisabled());
+  await context.uncheck();
   task.planfixIssues=task.planfixIssues.slice(5);
   await copy.click();
   await page.locator('#toast').filter({hasText:'Данные задачи изменились'}).waitFor();
-  assert(await copy.isDisabled());
+  assert(await page.locator('.kit-generate').isDisabled());
   assert.equal(await clipboard(),one);
   assert(methods.length>=5&&methods.every(m=>m==='GET'));
+  release.requestStamp='example';
+  task.planfixIssues=Array.from({length:20},(_,i)=>({key:'pf-task-'+(700+i),
+    title:'Bug: Уведомление '+i+' '+(i===6?'test'.repeat(120):'для выбранной задачи'),
+    status:i%3?'На тест':'В ретест',description:'Шаг '+i}));
+  let registered;
+  await page.route('**/api/board/80/901/test-request',r=>{
+    assert.equal(r.request().method(),'POST');
+    registered=r.request().postDataJSON();return r.fulfill({json:{changed:false}})
+  });
+  await page.reload();
+  await page.locator('.kit-generate').click();
+  assert.equal(await page.locator('.kit-items :checked').count(),20);
+  for(const [width,height] of [[1366,768],[390,844],[320,568],[667,375]]){
+    await page.setViewportSize({width,height});
+    assert(await page.locator('.kit-items').evaluate(list=>list.scrollHeight>list.clientHeight&&
+      list.clientHeight<=302&&list.scrollWidth<=list.clientWidth+1));
+    assert(await copy.evaluate(el=>el.getBoundingClientRect().bottom<=innerHeight))
+  }
+  await page.locator('.kit-all').click();assert(await copy.isDisabled());
+  await boxes.last().check();await copy.click();
+  await page.getByText('Запрос скопирован.').waitFor();
+  assert.deepEqual(registered,{bugs:['719'],context:false,stamp:'example'});
+  const last=await clipboard();
+  assert(last.includes('№719')&&!last.includes('№718'));
   console.log('QA Kit OK. Exact bug statuses, descriptions, selection, duplicate and stale snapshot handling.')
 }
 

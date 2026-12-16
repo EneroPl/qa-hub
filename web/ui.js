@@ -62,7 +62,7 @@ function toast(text){
   clearTimeout(showTimer); showTimer=setTimeout(()=>el.hidden=true,3400);
 }
 async function api(path,data,extra={}){
-  const opts=data===undefined?{}:{method:'POST',headers:{'X-QA':'1','Content-Type':'application/json',...extra},
+  const opts=data===undefined?{headers:extra}:{method:'POST',headers:{'X-QA':'1','Content-Type':'application/json',...extra},
     body:data instanceof File?data:JSON.stringify(data)};
   const res=await fetch('/api/'+path,opts);
   const body=await res.json().catch(()=>({error:'Не удалось прочитать ответ сервера.'}));

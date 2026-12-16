@@ -120,7 +120,7 @@ async function run() {
       ['История правок документа','Выполненная','Выполненная'],
       ['Карточка участника проекта','На ревью'],
       ['Выбор часового пояса для встречи','В работе','Очередь'],
-    ].map(([name,status,test,openBugs],i)=>({name,status,development:[{id:250+i,status}],id:String(100001+i),tests:test?[test]:[],release:22,tag:'v3.34.0',openBugs}));
+    ].map(([name,status,test,openBugs],i)=>({name,status,qaStatus:['Ожидание','На ретест','Тестирую','На тест','Ожидание','Ожидание','Ожидание'][i],development:[{id:250+i,status}],id:String(100001+i),tests:test?[test]:[],release:22,tag:'v3.34.0',openBugs}));
     data.taskbook.events=[
       {id:3,task:'100001',release:22,kind:'added',added:true,created:Date.now()/1000,reason:'Вам назначена тестовая подзадача в Planfix.'},
       {id:2,task:'100002',release:22,kind:'retest',added:true,created:Date.now()/1000,reason:'Тестовая подзадача №123456 · В ретест'},
@@ -147,13 +147,35 @@ async function run() {
     await page.locator('[data-view=tasks]').click();
     await page.setViewportSize({width:1366,height:800});
     assert.equal(await page.locator('.taskbook .ticket').count(),7);
-    assert.deepEqual(await page.locator('.taskbook .lane-label').allTextContents(),['Очередь','В работе','На паузе','На ревью','Выполненная']);
-    assert.equal(await page.locator('[data-lane="В работе"] .ticket[data-task="100002"]').count(),1);
+    assert.deepEqual(await page.locator('.taskbook .lane-label').allTextContents(),['На ретест','Тестирую','На тест','Ожидание','Проверено']);
+    assert.equal(await page.locator('[data-lane="На ретест"] .ticket[data-task="100002"]').count(),1);
     assert.equal(await page.locator('.taskbook .ticket a[draggable="false"]').count(),7);
     assert.equal(await page.locator('.lane.folded').count(),0);
     await page.locator('[data-act=qa-fold-empty]').click();
     assert.equal(await page.locator('.lane.folded').count(),1);
     await page.locator('[data-act=qa-unfold]').click();
+    await page.locator('.qa-find select').selectOption('В ретест');
+    assert.equal(await page.locator('.taskbook .ticket').count(),1);
+    await page.locator('.qa-find input').fill('Нет совпадений');
+    assert(await page.locator('.book-none').isVisible());
+    await page.locator('.qa-find button').click();
+    assert.equal(await page.locator('.taskbook .ticket').count(),7);
+    data.me.releases=[{id:22,tag:'v3.34.0'}];
+    data['board/22/100002']={...data.me.releases[0],status:'В работе',tasks:[{
+      ...data.taskbook.tasks[1],issues:[],checks:[],updated:1,checklist:[],readiness:'pending',
+      planfixIssues:[{key:'pf-task-100401',code:'№100401',title:'Bug: Поиск',description:'Только для выбранной задачи',status:'В ретест'},
+        {key:'pf-task-100402',code:'№100402',title:'Bug: Порядок',status:'В работе'}]}]};
+    await page.locator('.ticket[data-task="100002"] a').click();
+    await page.locator('.book-list a[aria-current]').waitFor();
+    assert.equal(await page.locator('.book-bugs details').count(),2);
+    assert.equal(await page.locator('.book-list a').count(),7);
+    await page.locator('.book-side select').selectOption('В ретест');
+    assert.equal(await page.locator('.book-list a').count(),1);
+    await check('book-focus',[320,390,768,1024,1366,1920]);
+    await page.locator('.go-back').click();
+    await page.locator('.taskbook .ticket').first().waitFor();
+    assert.equal(await page.locator('.taskbook .ticket').count(),1);
+    await page.locator('.qa-find button').click();
     data.me.unread=0;
     await visit('/reports/100001','.viewer');
     await check('viewer');

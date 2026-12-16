@@ -71,14 +71,59 @@ def signals(tag,item,tested):
     return tested,active
 
 
-def card(release,tid,item,since):
+def testing_lane(item,tests,development,open_bugs,tested):
+    """One QA column per parent. Only a direct test can signal a retest."""
+    if not item.get('treeLoaded') or planfix.task_checks(item) is None:
+        return 'Ожидание','Нужно обновить подзадачи'
+    pending=[t for t in tests if not t['done']]
+    states={normalized(t.get('status','')) for t in pending}
+    if states & RETEST:
+        return 'На ретест',''
+    if states & {'в работе','тестирование','на тестировании','тестирую','in progress'}:
+        return 'Тестирую',''
+    dev=lane(development)
+    ready=dev=='Выполненная' or (not development and normalized(item['status']) in DONE)
+    if not tests:
+        if not tested and (ready or normalized(item['status']) in DONE):
+            return 'На тест','Нужна тестовая подзадача'
+        if tested:
+            return 'Ожидание','Тестовая подзадача больше не видна'
+    if states & {'на тест','передано на тест','готово к тестированию'}:
+        return 'На тест',''
+    if tests and not pending:
+        if open_bugs:
+            return 'Ожидание','Тест закрыт, остались открытые баги'
+        if any(not n['done'] for n in planfix.walk(tests)):
+            return 'Ожидание','Остались незакрытые пункты теста'
+        return 'Проверено',''
+    if states & {'очередь','в очереди','queue'} and ready:
+        return 'На тест',''
+    if states - {'очередь','в очереди','queue'}:
+        return 'Ожидание','Тест · '+', '.join(dict.fromkeys(n.get('status') or 'Без статуса' for n in pending))
+    return 'Ожидание',('Нет теста и разработки' if not development else
+                       {'На ревью':'Идёт ревью разработки','В работе':'Идёт разработка',
+                        'На паузе':'Разработка на паузе'}.get(dev,'Разработка в очереди'))
+
+
+def card(release,tid,item,since,employee=None,tested=False):
     tests,development=work_nodes(release['tag'],item)
-    statuses=list(dict.fromkeys(n.get('status') or ('Выполнено' if n['done'] else 'Не выполнено') for n in tests))
-    nodes=list(planfix.walk(planfix.task_checks(item) or []))
+    mapping=item.get('assignments',{})
+    mine=[t for t in tests if employee and (mapping.get(str(t['id'])) or {}).get('id')==employee]
+    personal=mine or tests
+    statuses=list(dict.fromkeys(n.get('status') or ('Выполнено' if n['done'] else 'Не выполнено') for n in personal))
+    bugs=[n for n in planfix.walk(planfix.task_checks(item) or []) if planfix.BUG.match(n['name'])]
+    opened=sum(not n['done'] for n in bugs)
+    counts={}
+    for bug in bugs:
+        stage=bug.get('status') or ('Выполнено' if bug['done'] else 'Открыт')
+        counts[stage]=counts.get(stage,0)+1
+    qa,reason=testing_lane(item,personal,development,opened,tested)
     return dict(id=tid,release=release['id'],tag=release['tag'],name=item['name'],since=since,
                 status=lane(development),tests=statuses,
                 development=[dict(id=n['id'],status=n['status']) for n in development],
-                openBugs=sum(not n['done'] and bool(planfix.BUG.match(n['name'])) for n in nodes))
+                openBugs=opened,bugCounts=counts,qaStatus=qa,qaReason=reason,
+                testIds=[n['id'] for n in personal],testDone=sum(t['done'] for t in personal),
+                observing=bool(employee and tests and not mine),personal=bool(mine and len(mine)<len(tests)))
 
 
 def membership(db,uid,data,tid):
@@ -184,6 +229,9 @@ def page(db,uid,query):
     subscribed={(s['rid'],s['task']):s['created'] for s in db.execute(
         'SELECT * FROM subscriptions WHERE uid=?',(uid,))}
     automatic={tuple(row) for row in db.execute('SELECT rid,task FROM auto_follows WHERE uid=?',(uid,))}
+    linked=db.execute('SELECT employee FROM planfix_accounts WHERE uid=?',(uid,)).fetchone()
+    seen={tuple(r) for r in db.execute('''SELECT t.rid,t.task FROM tested_tasks t JOIN subscriptions s
+                                          ON s.rid=t.rid AND s.task=t.task WHERE s.uid=?''',(uid,))}
     cards={}
     stale=[]
     for r in db.execute('SELECT * FROM releases WHERE id IN (SELECT rid FROM subscriptions WHERE uid=?)',(uid,)):
@@ -195,7 +243,7 @@ def page(db,uid,query):
             key=(r['id'],tid)
             if key not in subscribed:
                 continue
-            cards[key]=card(r,tid,item,subscribed[key])
+            cards[key]=card(r,tid,item,subscribed[key],linked[0] if linked else None,key in seen)
             cards[key]['automatic']=key in automatic
     rows=db.execute('''SELECT * FROM chronicle WHERE uid=? AND id<?
                        AND (?='all' OR viewed IS NULL) ORDER BY id DESC LIMIT 51''',

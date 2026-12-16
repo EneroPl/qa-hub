@@ -118,6 +118,24 @@ def init():
         CREATE TABLE IF NOT EXISTS releases(
           id INTEGER PRIMARY KEY, tag TEXT NOT NULL, status TEXT NOT NULL, items TEXT NOT NULL, synced INTEGER NOT NULL,
           error TEXT NOT NULL DEFAULT '');
+        CREATE TABLE IF NOT EXISTS kit_requests(
+          uid INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+          rid INTEGER NOT NULL REFERENCES releases(id) ON DELETE CASCADE,
+          task TEXT NOT NULL, tag TEXT NOT NULL, bugs TEXT NOT NULL, context INTEGER NOT NULL,
+          PRIMARY KEY(uid,rid,task));
+        CREATE TRIGGER IF NOT EXISTS clear_kit_requests AFTER UPDATE OF active,role,secret ON users
+        WHEN NEW.active!=1 OR NEW.role='viewer' OR NEW.secret IS NOT OLD.secret
+        BEGIN DELETE FROM kit_requests WHERE uid=NEW.id; END;
+        CREATE TABLE IF NOT EXISTS kit_sets(
+          ref TEXT PRIMARY KEY, uid INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+          rid INTEGER NOT NULL REFERENCES releases(id) ON DELETE CASCADE,
+          task TEXT NOT NULL, tag TEXT NOT NULL, expires INTEGER NOT NULL);
+        CREATE INDEX IF NOT EXISTS kit_expiration ON kit_sets(expires);
+        CREATE TABLE IF NOT EXISTS kit_images(
+          ref TEXT NOT NULL REFERENCES kit_sets(ref) ON DELETE CASCADE, id TEXT NOT NULL,
+          name TEXT NOT NULL, mime TEXT NOT NULL, size INTEGER NOT NULL, sha256 TEXT NOT NULL,
+          PRIMARY KEY(ref,id));
+        CREATE INDEX IF NOT EXISTS kit_file ON kit_images(sha256);
         CREATE TABLE IF NOT EXISTS preferences(
           uid INTEGER PRIMARY KEY REFERENCES users(id), pinned INTEGER REFERENCES releases(id),
           compact INTEGER NOT NULL);
@@ -156,6 +174,8 @@ def init():
         from . import quality
         quality.init(db)
         cleanup(db)
+        from . import kitmaterials
+        kitmaterials.cleanup(db)
     for f in TEMP.glob("*.part"):
         if f.stat().st_mtime < time.time()-3600:
             f.unlink(missing_ok=True)

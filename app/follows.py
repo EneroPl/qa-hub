@@ -127,8 +127,9 @@ def tick():
                          ON CONFLICT(singleton) DO UPDATE SET checked=excluded.checked
                          WHERE checked/60 < excluded.checked/60''',(now,)).rowcount:
             reconcile(db)
-            from . import media
+            from . import media, kitmaterials
             media.cleanup(db)
+            kitmaterials.cleanup(db)
 
 
 def start():
