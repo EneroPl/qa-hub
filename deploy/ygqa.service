@@ -1,0 +1,26 @@
+[Unit]
+Description=Yourgood QA
+After=network.target
+[Service]
+User=ygqa
+Group=ygqa
+WorkingDirectory=/opt/qa-hub
+Environment=QA_DATA=/var/lib/ygqa
+Environment=QA_PORT=8180
+EnvironmentFile=/etc/ygqa/production.env
+ExecStart=/opt/qa-hub/venv/bin/python -B /opt/qa-hub/serve.py
+Restart=on-failure
+RestartSec=5
+StateDirectory=ygqa
+StateDirectoryMode=0700
+UMask=0077
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+NoNewPrivileges=true
+PrivateDevices=true
+RestrictSUIDSGID=true
+MemoryMax=240M
+TasksMax=18
+[Install]
+WantedBy=multi-user.target

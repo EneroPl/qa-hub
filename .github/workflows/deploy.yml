@@ -1,0 +1,83 @@
+name: QA Hub
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: qa-hub-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: |
+          python3 -B -m unittest discover -s tests -v
+          python3 -m py_compile deploy/rollout.py deploy/pages.py serve.py
+          node --check web/ui.js
+          sh -n deploy/trigger.sh
+
+  deploy:
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main' && github.repository == 'EneroPl/qa-hub'
+    needs: test
+    environment: production
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    env:
+      QA_HOST: ${{ vars.QA_HOST }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Prepare fixed-target redirect
+        run: python3 deploy/pages.py "$QA_HOST" "$RUNNER_TEMP/site"
+      - name: Activate current main
+        env:
+          SSH_KEY: ${{ secrets.QA_DEPLOY_KEY }}
+          SSH_HOSTKEY: ${{ secrets.QA_SSH_HOSTKEY }}
+        run: |
+          set -euo pipefail
+          umask 077
+          dir=$(mktemp -d)
+          trap 'rm -f "$dir/key" "$dir/hosts"; rmdir "$dir"' EXIT
+          printf '%s\n' "$SSH_KEY" > "$dir/key"
+          printf 'qa-production %s\n' "$SSH_HOSTKEY" > "$dir/hosts"
+          unset SSH_KEY SSH_HOSTKEY
+          ssh -F /dev/null -T -i "$dir/key" -o BatchMode=yes -o IdentitiesOnly=yes \
+            -o HostKeyAlias=qa-production -o StrictHostKeyChecking=yes \
+            -o UserKnownHostsFile="$dir/hosts" -o ConnectTimeout=20 \
+            -o ServerAliveInterval=20 -o ServerAliveCountMax=5 \
+            "ygpublish@$QA_HOST" "deploy $GITHUB_SHA"
+      - name: Verify HTTPS revision and access control
+        run: |
+          set -euo pipefail
+          curl -fsS --max-time 15 --retry 2 "https://$QA_HOST/healthz" | jq -e --arg sha "$GITHUB_SHA" '.revision == $sha'
+          test "$(curl -sS --max-time 15 -o /dev/null -w '%{http_code}' "https://$QA_HOST/api/reports")" = 401
+      - uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9 # v5.0.0
+        with:
+          path: ${{ runner.temp }}/site
+
+  pages:
+    needs: deploy
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.publish.outputs.page_url }}
+    steps:
+      - name: Publish stable entry point
+        id: publish
+        uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1

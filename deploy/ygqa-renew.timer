@@ -1,0 +1,8 @@
+[Unit]
+Description=Check QA IP certificate twice a day
+[Timer]
+OnCalendar=*-*-* 02,14:20:00
+RandomizedDelaySec=1800
+Persistent=true
+[Install]
+WantedBy=timers.target

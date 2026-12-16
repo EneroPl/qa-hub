@@ -1,0 +1,29 @@
+[Unit]
+Description=Yourgood QA on loopback port %i
+After=network.target
+
+[Service]
+User=ygqa
+Group=ygqa
+WorkingDirectory=/opt/qa-hub/slots/%i/src
+EnvironmentFile=/etc/ygqa/production.env
+EnvironmentFile=/opt/qa-hub/slots/%i/version.env
+Environment=QA_DATA=/var/lib/ygqa
+Environment=QA_PORT=%i
+ExecStart=/opt/qa-hub/slots/%i/venv/bin/python -B serve.py
+Restart=on-failure
+RestartSec=5
+StateDirectory=ygqa
+StateDirectoryMode=0700
+UMask=0077
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+PrivateDevices=true
+NoNewPrivileges=true
+RestrictSUIDSGID=true
+MemoryMax=240M
+TasksMax=18
+
+[Install]
+WantedBy=multi-user.target
