@@ -58,22 +58,24 @@ async function releasePage(nav){
   if(task)taskPage(board.tasks[0]);else drawBoard();
   watchRefresh(session.sync)
 }
-const readinessLabels={untested:'Не тестировалась',pending:'Не начато',partial:'Проверяется',ready:'Готова',unknown:'Нет данных'};
+const readinessLabels={untested:'Не тестировалась',pending:'Нет выполненных',partial:'Частично выполнена',reopened:'Возвращена в работу',ready:'Готова',unknown:'Нет данных'};
+const unfinished=t=>['pending','partial','reopened'].includes(t.readiness);
 function resultLabel(t){
   const value=t.readiness||'unknown';
   return `<span class="readiness ${value}">${icon(value==='ready'?'ok':value==='partial'?'play':'dot')}${readinessLabels[value]}${t.total?' · '+t.completed+'/'+t.total:''}</span>`
 }
 function progressPanel(){
   const all=board.tasks, total=all.length, done=all.filter(t=>t.readiness==='ready').length;
-  const untested=all.filter(t=>t.readiness==='untested').length, pending=all.filter(t=>['pending','partial'].includes(t.readiness)).length;
+  const untested=all.filter(t=>t.readiness==='untested').length, pending=all.filter(unfinished).length;
+  const unknown=all.some(t=>t.readiness==='unknown');
   const bugs=all.flatMap(t=>t.issues).length;
   const percent=total?Math.min(done===total?100:99.9,Math.round(1000*done/total)/10):0;
   const metric=(key,n,label,symbol)=>`<button data-act="qa-filter" data-key="${key}" class="metric m-${key}" aria-pressed="${selection===key}">
     <span>${icon(symbol)}${label}</span><b>${n}</b></button>`;
   return `<section class="summary-qa" aria-label="Готовность релиза">
     <button class="goal" data-act="qa-about" title="Как считается готовность">
-      <span class="ring"><svg aria-hidden="true" viewBox="0 0 80 80"><circle cx="40" cy="40" r="34"/><circle cx="40" cy="40" r="34" pathLength="100" stroke-dasharray="${percent} 100"/></svg><b>${total?percent.toLocaleString('ru')+'%':'—'}</b></span>
-      <span><strong>Готовность релиза</strong><span>${done} из ${total} готовы</span></span>
+      <span class="ring"><svg aria-hidden="true" viewBox="0 0 80 80"><circle cx="40" cy="40" r="34"/><circle cx="40" cy="40" r="34" pathLength="100" stroke-dasharray="${unknown?0:percent} 100"/></svg><b>${total&&!unknown?percent.toLocaleString('ru')+'%':'—'}</b></span>
+      <span><strong>Готовность релиза</strong><span>${unknown?'Обновите данные из Planfix':done+' из '+total+' готовы'}</span></span>
     </button>
     ${metric('ready',done,'Готовы','ok')}${metric('pending',pending,'Не завершены','pause')}
     ${metric('untested',untested,'Без тестов','dot')}${metric('open',bugs,'Баги в отчётах','bug')}
@@ -122,7 +124,7 @@ function taskCards(){
   const q=query.trim().toLowerCase().replace(/^№|^#|^.*\/task\//,'');
   return list.filter(({item,t})=>
     (!q||[t.id,t.name,t.status,item.code,item.title,item.severity,item.priority].join(' ').toLowerCase().includes(q))&&
-    (!selection||selection===t.readiness||(selection==='pending'&&t.readiness==='partial')))
+    (!selection||selection===t.readiness||(selection==='pending'&&unfinished(t))))
 }
 function category({t,item}){
   if(grouping==='parent')return '№'+t.id+' · '+t.name;
@@ -137,7 +139,9 @@ function laneStyle(label){
     const idx=['blocker','critical','major','minor','trivial'].indexOf(label.toLowerCase());
     return [idx<0?9:idx,idx<0?'queue':['danger','danger','pause','work','queue'][idx],'bug']
   }
-  if(/доработ|ошибк|блокиров/i.test(label))return [2,'danger','fix'];
+  if(/доработ|ошибк|блокиров|возвращена/i.test(label))return [2,'danger','fix'];
+  if(label===readinessLabels.partial)return [5,'review','eye'];
+  if(label===readinessLabels.pending)return [1,'queue','dot'];
   if(/заверш|принять|готов[ао]|выполн|релиз/i.test(label))return [8,'done','ok'];
   if(/пауза|паузе|отложен|ожида/i.test(label))return [4,'pause','pause'];
   if(/проектирован/i.test(label))return [0,'review','list'];
@@ -240,7 +244,7 @@ async function boardAction(b){
     }
     case 'qa-connect':return modal('Подключить релиз',`<form id="release-sync" class="stack">
       <label class="form">Номер или ссылка на релиз Planfix<input name="release" required maxlength="180" placeholder="Номер карточки релиза"></label>
-      <p class="muted">Участники QA Hub увидят номера, названия и статусы задач релиза. Изменения в Planfix не вносятся.</p>
+      <p class="muted">Участники QA Hub увидят номера, названия и статусы задач и прямых подзадач релиза, а также пункты чек-листов. Изменения в Planfix не вносятся.</p>
       ${msg}<button class="btn primary">Получить задачи</button></form>`);
     case 'qa-sync':
       b.disabled=true;
@@ -249,8 +253,9 @@ async function boardAction(b){
         watchRefresh(job,!!b.dataset.release)
       }catch(e){b.disabled=false;toast(e.message)}
       return;
-    case 'qa-about':return modal('Готовность релиза',`<p>Готовность — доля задач, у которых в Planfix есть чек-лист и отмечены все его пункты. В расчёт входят все задачи релиза.</p>
-      <p>Без чек-листа задача считается непротестированной. Если отмечена только часть пунктов, она ещё не готова. Статус разработки и отчёты QA на процент не влияют.</p>
+    case 'qa-about':return modal('Готовность релиза',`<p>Процент показывает, сколько задач релиза готовы. У каждой задачи проверяем прямые подзадачи и пункты верхнего уровня в чек-листе Planfix. Вложенные баги отдельно не считаем.</p>
+      <p>Для готовности достаточно одного пункта, если он единственный. Все подзадачи должны быть в статусе «Выполненная» или «Завершенная», все обычные пункты должны быть отмечены. Без пунктов задача считается непротестированной.</p>
+      <p>Когда у готовой задачи появляется открытый пункт, после обновления она возвращается в работу. Статус родительской задачи и отчёты QA на процент не влияют.</p>
       <p>В счётчик багов входят находки по задаче из последних отчётов. Попутные и технические замечания учитываются отдельно на странице задачи. Статус исправления по количеству багов определить нельзя.</p>`)
   }
 }
@@ -277,8 +282,11 @@ function taskPage(t){
         <section class="box stack pf-checks">
           <div class="between wrapline"><h2>Чек-лист Planfix</h2>${resultLabel(t)}</div>
           ${t.checklist?.length?`<progress value="${t.completed}" max="${t.total}" aria-label="Выполнение чек-листа"></progress>
-            <div>${t.checklist.map(c=>`<div class="pf-item ${c.done?'checked':''}">${icon(c.done?'ok':'dot')}<span>${esc(c.name)}</span><small>${c.done?'Выполнено':'Не выполнено'}</small></div>`).join('')}</div>`:
-            `<p class="muted">${t.readiness==='untested'?'В Planfix нет пунктов тестирования. Задача не готова к релизу.':'Не удалось получить чек-лист из Planfix.'}</p>`}
+            ${t.readiness==='reopened'?'<p class="return-note">Ранее все пункты были закрыты. После обновления появились незавершённые пункты.</p>':''}
+            <div>${t.checklist.map(c=>`<div class="pf-item ${c.done?'checked':''}">${icon(c.done?'ok':'dot')}
+              <span>${c.status?pfButton(c.id,'№'+c.id):''}${esc(c.name)}</span>
+              <small>${esc(c.status||(c.done?'Выполнено':'Не выполнено'))}</small></div>`).join('')}</div>`:
+            `<p class="muted">${t.readiness==='untested'?'В задаче нет подзадач и пунктов чек-листа. Задача не готова к релизу.':'Обновите задачу, чтобы загрузить подзадачи и чек-лист из Planfix.'}</p>`}
         </section>
         <section class="box stack test-result">
           <div class="between wrapline"><h2>Отчёт QA</h2>${r?badge(r):'<span class="pill">Без отчёта</span>'}</div>

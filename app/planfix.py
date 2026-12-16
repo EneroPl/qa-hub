@@ -9,6 +9,8 @@ import time
 from .storage import database, Problem
 
 FIELD = 153044
+PAGE_SIZE = 100
+FINISHED = {'выполнена', 'выполненная', 'завершена', 'завершенная', 'done', 'completed'}
 _job = {}
 _lock = threading.Lock()
 _last = 0.0
@@ -50,7 +52,7 @@ def status_name(t):
     return name.strip()[:120]
 
 
-def fetch(rid, *, release=False, offset=None):
+def fetch(rid, *, release=False, offset=None, children=False):
     global _last
     rid = release_id(rid)
     time.sleep(max(0, 1.1 - (time.monotonic() - _last)))
@@ -65,10 +67,17 @@ def fetch(rid, *, release=False, offset=None):
         if offset is None:
             conn.request('GET', f'/rest/task/{rid}?fields={fields}',headers=headers)
         else:
-            # Planfix defines this read-only list operation as POST. No write methods are exposed.
+            # Both POST endpoints are list operations. Never accept an arbitrary path or filter.
             headers['Content-Type'] = 'application/json'
-            body = json.dumps(dict(fields='id,name,parent,isDone',offset=offset,pageSize=100))
-            conn.request('POST', f'/rest/task/{rid}/checklist/list', body=body, headers=headers)
+            params = dict(offset=offset, pageSize=PAGE_SIZE)
+            if children:
+                path = '/rest/task/list'
+                params.update(fields='id,name,status,parent',
+                              filters=[dict(type=73, operator='equal', value=rid)])
+            else:
+                path = f'/rest/task/{rid}/checklist/list'
+                params.update(fields='id,name,parent,isDone')
+            conn.request('POST', path, body=json.dumps(params), headers=headers)
         response = conn.getresponse()
         if response.status in (401, 403, 405):
             raise Problem('Planfix отклонил доступ. Проверьте токен и права чтения задач.', 502)
@@ -76,9 +85,10 @@ def fetch(rid, *, release=False, offset=None):
             raise Problem(f'Planfix ответил HTTP {response.status}. Попробуйте позже.', 502)
         data = json.loads(response.read(2*1024*1024))
         if offset is not None:
-            if data.get('result')!='success' or not isinstance(data.get('items'),list):
+            key = 'tasks' if children else 'items'
+            if data.get('result')!='success' or not isinstance(data.get(key),list):
                 raise ValueError()
-            return data['items']
+            return data[key]
         if release:
             return parse(data, rid)
         t = data['task']
@@ -93,27 +103,64 @@ def fetch(rid, *, release=False, offset=None):
         conn.close()
 
 
-def checklist(tid):
+def checklist(tid, *, children=False):
+    """Read one level only. Planfix displays direct subtasks alongside ordinary items."""
+    tid = release_id(tid)
     rows = []
     seen = set()
-    while len(rows)<5000:
-        page = fetch(tid,offset=len(rows))
+    while len(seen)<5000:
+        page = fetch(tid,offset=len(seen),children=children)
         for item in page:
             if (not isinstance(item,dict) or type(item.get('id')) is not int or item['id'] in seen
-                    or type(item.get('isDone')) is not bool or not isinstance(item.get('name'),str)):
+                    or not isinstance(item.get('name'),str) or not item['name'].strip()):
                 raise Problem('Planfix вернул неполные данные чек-листа.',502)
             seen.add(item['id'])
-            rows.append(dict(id=item['id'],name=' '.join(item['name'].split())[:550],done=item['isDone']))
-        if len(page)<100:
+            parent = item.get('parent')
+            if isinstance(parent,dict):
+                parent = parent.get('id')
+            row = dict(id=item['id'], name=' '.join(item['name'].split())[:550])
+            if children:
+                if parent != tid or item['id'] <= 0 or item['id'] == tid:
+                    raise Problem('Planfix не подтвердил связь подзадачи с задачей.',502)
+                try:
+                    status = status_name(item)
+                except (ValueError, AttributeError):
+                    raise Problem('Planfix не вернул статус подзадачи.',502) from None
+                row.update(status=status, done=status.casefold().replace('ё','е') in FINISHED)
+            else:
+                if parent:
+                    continue
+                if type(item.get('isDone')) is not bool:
+                    raise Problem('Planfix не вернул отметку выполнения пункта.',502)
+                row.update(done=item['isDone'])
+            rows.append(row)
+        if len(page)<PAGE_SIZE:
             return rows
     raise Problem('Не удалось получить чек-лист целиком.',502)
 
 
 def task_details(tid):
     item = fetch(tid,release=False)
+    item['subtasks'] = checklist(tid,children=True)
     item['checklist'] = checklist(tid)
     item['updated'] = int(time.time())
     return item
+
+
+def task_checks(source):
+    # Snapshots made before subtask support cannot prove either readiness or absence of tests.
+    if source.get('subtasks') is None or source.get('checklist') is None:
+        return None
+    return source['subtasks'] + source['checklist']
+
+
+def track_return(previous, current):
+    before = task_checks(previous)
+    after = task_checks(current)
+    if after and any(not c['done'] for c in after):
+        if previous.get('reopened') or (before and all(c['done'] for c in before)):
+            current['reopened'] = True
+    return current
 
 def progress():
     with _lock:
@@ -132,7 +179,7 @@ def snapshot(rid, task=None):
         items = json.loads(row['items']) if row else {}
         if task not in items:
             raise Problem('Задачи нет в этом релизе.',404)
-        items[task] = task_details(task)
+        items[task] = track_return(items[task], task_details(task))
         with database() as db:
             db.execute('UPDATE releases SET items=? WHERE id=? AND items=?',
                        (json.dumps(items,ensure_ascii=False),rid,row['items']))
@@ -149,6 +196,11 @@ def snapshot(rid, task=None):
         _update(done=len(items))
     # Publish all fields in a single transaction. Never lose a working snapshot on failure.
     with database() as db:
+        row = db.execute('SELECT items FROM releases WHERE id=?',(rid,)).fetchone()
+        if row:
+            previous = json.loads(row['items'])
+            for key, current in items.items():
+                track_return(previous.get(key,{}), current)
         db.execute("""INSERT INTO releases(id,tag,status,items,synced) VALUES(?,?,?,?,?)
             ON CONFLICT(id) DO UPDATE SET tag=excluded.tag,status=excluded.status,
             items=excluded.items,synced=excluded.synced,error=''""",

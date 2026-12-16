@@ -5,6 +5,7 @@ import re
 from functools import lru_cache
 
 from .reports import REGISTRY, safe
+from .planfix import task_checks
 from .storage import catalog, location, Problem
 
 
@@ -74,7 +75,7 @@ def report_for(group, tag, unique):
     return None
 
 
-def readiness(checklist):
+def readiness(checklist, reopened=False):
     if checklist is None:
         return dict(readiness='unknown',completed=0,total=0)
     total = len(checklist)
@@ -83,6 +84,8 @@ def readiness(checklist):
         state = 'untested'
     elif completed == total:
         state = 'ready'
+    elif reopened:
+        state = 'reopened'
     elif completed:
         state = 'partial'
     else:
@@ -116,11 +119,12 @@ def build(db, rid, only=None):
                 issues = [{**bug,'key':str(report['id'])+'-'+bug['key']} for bug in bugs]
             else:
                 report = None
+        checks_pf = task_checks(source)
         item = dict(id=task, name=source['name'], status=source['status'], updated=source['updated'],
                     report=report, issues=issues, otherReport=bool(group and not report),
-                    **readiness(source.get('checklist')))
+                    **readiness(checks_pf, source.get('reopened')))
         if only:
             item['checks'] = checks
-            item['checklist'] = source.get('checklist')
+            item['checklist'] = checks_pf
         tasks.append(item)
     return dict(tasks=tasks,synced=r['synced'],error=r['error'],tag=r['tag'],status=r['status'],id=rid)

@@ -30,7 +30,7 @@ class ReleaseTests(unittest.TestCase):
 
     def load(self):
         with patch.object(planfix,'fetch',side_effect=[planfix.parse(self.release,800),
-                {'name':'Задача','status':'Разработка','updated':1},[]]):
+                {'name':'Задача','status':'Разработка','updated':1},[],[]]):
             planfix.snapshot(800)
 
     def test_no_auth_no_writes(self):
@@ -123,7 +123,7 @@ class ReleaseTests(unittest.TestCase):
         self.assertEqual(entry['report']['verdict'],'ok')
         self.assertEqual(entry['readiness'],'untested')
         with patch.object(planfix,'task_details',return_value={
-                'name':'Task','status':'Разработка','updated':1,'checklist':[{'name':'Test','id':1,'done':True}]}):
+                'name':'Task','status':'Разработка','updated':1,'subtasks':[],'checklist':[{'name':'Test','id':1,'done':True}]}):
             planfix.snapshot(800,'901')
         with storage.database() as db:
             db.execute("""UPDATE reports SET payload=json_set(payload,'$.verdict','fix')""")
@@ -148,3 +148,66 @@ class ReleaseTests(unittest.TestCase):
             self.assertEqual(planfix.checklist(901),[])
             self.assertEqual(conn.request.call_args.args,('POST','/rest/task/901/checklist/list'))
             self.assertEqual(json.loads(conn.request.call_args.kwargs['body'])['fields'],'id,name,parent,isDone')
+
+    def test_direct_subtasks_are_read_only_and_scoped(self):
+        conn = MagicMock()
+        response = conn.getresponse.return_value
+        response.status = 200
+        names = ['Завершенная', 'Выполненная', 'Завершённая', 'Выполнена', 'Очередь',
+                 'На ревью', 'Архив', 'Не выполнена', 'В работе']
+        children = [dict(id=n+1,name='Проверка',parent=dict(id=901),
+                         status=dict(name=name,isActive=n==1)) for n,name in enumerate(names)]
+        response.read.return_value = json.dumps(dict(result='success',tasks=children)).encode()
+        with patch.object(planfix.http.client,'HTTPSConnection',return_value=conn):
+            result = planfix.checklist('901',children=True)
+        self.assertEqual(conn.request.call_args.args,('POST','/rest/task/list'))
+        self.assertEqual(json.loads(conn.request.call_args.kwargs['body']), dict(
+            fields='id,name,status,parent',offset=0,pageSize=100,
+            filters=[dict(type=73,operator='equal',value=901)]))
+        self.assertEqual([s['done'] for s in result],[True]*4+[False]*5)
+        self.assertEqual([s['status'] for s in result],names)
+        for bad in [dict(parent=dict(id=902)),dict(status={}),dict(parent=None)]:
+            with patch.object(planfix,'fetch',return_value=[{**children[0],**bad}]):
+                with self.assertRaises(storage.Problem):
+                    planfix.checklist(901,children=True)
+
+    def test_readiness_transitions_in_release_and_individual_updates(self):
+        def child(i, status):
+            return dict(id=i,name='Подзадача',status=dict(name=status),parent={'id':901})
+        def update(children, *, full=False, ordinary=None):
+            calls = [dict(name='Задача',status='Выполненная',updated=2),children,ordinary or []]
+            if full:
+                calls.insert(0,planfix.parse(self.release,800))
+            with patch.object(planfix,'fetch',side_effect=calls) as get:
+                planfix.snapshot(800,None if full else '901')
+            self.assertEqual([int(c.args[0]) for c in get.call_args_list],([800] if full else [])+[901]*3)
+            detail=self.client.request('/api/board/800/901')['tasks'][0]
+            card=self.client.request('/api/board/800')['tasks'][0]
+            self.assertEqual(card['readiness'], detail['readiness'])
+            return detail['readiness'],detail['completed'],detail['total']
+
+        dev, qa, bug = child(1,'Завершенная'),child(2,'Выполненная'),child(3,'Очередь')
+        self.assertEqual(update([dev],full=True),('ready',1,1))
+        self.assertEqual(update([dev,qa]),('ready',2,2))
+        self.assertEqual(update([dev,qa,bug],full=True),('reopened',2,3))
+        self.assertEqual(update([dev,qa,bug]),('reopened',2,3))
+        self.assertEqual(update([dev,qa,child(3,'Завершена')]),('ready',3,3))
+        self.assertEqual(update([child(1,'В работе')]),('reopened',0,1))
+        self.assertEqual(update([]),('untested',0,0))
+        self.assertEqual(update([dev,bug]),('partial',1,2))
+        self.assertEqual(update([bug]),('pending',0,1))
+        nested = dict(id=4,name='Вложенный баг',parent={'id':5},isDone=False)
+        self.assertEqual(update([dev,qa],ordinary=[nested]),('ready',2,2))
+        self.assertEqual(update([dev,qa],ordinary=[{**nested,'parent':None}]),('reopened',2,3))
+
+    def test_legacy_snapshot_and_partial_failure(self):
+        self.load()
+        with storage.database() as db:
+            db.execute("""UPDATE releases SET items=json_remove(items,'$.901.subtasks')""")
+        path='/api/board/800/901'
+        before=self.client.request(path)['tasks'][0]
+        self.assertEqual(before['readiness'],'unknown')
+        with patch.object(planfix,'fetch',side_effect=[{'name':'Task'},storage.Problem('Timeout')]):
+            with self.assertRaises(storage.Problem):
+                planfix.snapshot(800,'901')
+        self.assertEqual(self.client.request(path)['tasks'][0],before)

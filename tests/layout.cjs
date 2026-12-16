@@ -129,14 +129,31 @@ async function run() {
     data.me.user=owner;
     data.me.releases=[{id:22,tag:'v3.34.0',synced:Date.now()/1000}];
     data.me.connected=true;
+    data.me.planfix='https://example.planfix.ru';
     const bug={key:'1-1',title:'Ошибка в выборе способа доставки',code:'QA-001',severity:'Major'};
     const entry={id:'100001',name:report.title,status:'Разработка',updated:Date.now()/1000,issues:[bug],checks:[],report,readiness:'untested',total:0,completed:0,checklist:[]};
-    const board={...data.me.releases[0],status:'В работе',tasks:[entry,{...entry,id:'100002',name:'Я'.repeat(80),status:'Очередь разработки',readiness:'ready',total:1,completed:1,report:null,issues:[]}]};
+    const returned={...entry,id:'100003',name:'Проверка после доработки',status:'Выполненная',
+      readiness:'reopened',total:2,completed:1,report:null,issues:[],checklist:[
+        {id:44,name:'Разработка',done:true,status:'Завершенная'},
+        {id:45,name:'Тестирование '+ 'Я'.repeat(80),done:false,status:'В работе'}]};
+    const board={...data.me.releases[0],status:'В работе',tasks:[entry,returned,{...entry,id:'100002',name:'Я'.repeat(80),status:'Очередь разработки',readiness:'ready',total:1,completed:1,report:null,issues:[]}]};
     data['board/22']=board;
     data['board/22/100001']={...board,tasks:[entry]};
+    data['board/22/100003']={...board,tasks:[returned]};
     await visit('/','.lanes');
     await check('board');
     assert.equal(await page.locator('.ticket button,[draggable=true]').count(),0);
+    assert.equal(await page.locator('.ring b').innerText(),'33,3%');
+    await page.locator('.m-pending').click();
+    assert.equal(await page.locator('.ticket').count(),1);
+    await page.locator('.ticket .reopened').click();
+    await page.locator('.return-note').waitFor();
+    assert.equal(await page.locator('.pf-item.checked').count(),1);
+    assert.equal(await page.locator('.pf-item a').last().getAttribute('href'),'https://example.planfix.ru/task/45');
+    assert.equal(await page.locator('.pf-item small').last().innerText(),'В работе');
+    await check('reopened');
+    await page.locator('.go-back').click();
+    await page.locator('[data-act=qa-reset]').click();
     await page.locator('#group-by').selectOption('verdict');
     await page.locator('.lane h3').getByText('На доработку').waitFor();
     await page.locator('.m-open').click();
