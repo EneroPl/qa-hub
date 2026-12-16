@@ -124,6 +124,42 @@ class ReleaseTests(unittest.TestCase):
         self.assertEqual(board.report_for(history,'v2.10.0',False)['release'],'v2.10.0')
         self.assertIsNone(board.report_for(history,'v2.12.0',False))
 
+    def test_keep_alive_and_retry_interrupted_read(self):
+        first,second=MagicMock(),MagicMock()
+        for conn in (first,second):
+            conn.host='example.planfix.ru'
+            response=conn.getresponse.return_value
+            response.status=200
+            response.will_close=False
+            response.length=0
+            response.read.return_value=b'{"result":"success","items":[]}'
+        first.request.side_effect=[None,ConnectionResetError()]
+        with patch.object(planfix,'connection',side_effect=[first,second]) as connect, \
+             patch.object(planfix.time,'sleep'),planfix.connection_batch():
+            self.assertEqual(planfix.checklist(901),[])
+            self.assertEqual(planfix.checklist(902),[])
+            self.assertEqual(planfix.checklist(903),[])
+            self.assertEqual(connect.call_count,2)
+            self.assertEqual(first.request.call_args,second.request.call_args_list[0])
+        first.close.assert_called_once()
+        second.close.assert_called_once()
+        self.assertIsNone(planfix._batch.conn)
+
+    def test_retries_are_bounded_and_never_repeat_rejection(self):
+        with patch.object(planfix.time,'sleep'):
+            with patch.object(planfix,'connection',side_effect=TimeoutError()) as connect:
+                with self.assertRaises(storage.Problem) as failure:
+                    planfix.fetch(901)
+                self.assertEqual(failure.exception.status,504)
+                self.assertEqual(connect.call_count,3)
+                self.assertTrue(connect.call_args.kwargs['direct_fallback'])
+            for code in (401,403,429):
+                with patch.object(planfix,'connection') as connect:
+                    connect.return_value.getresponse.return_value.status=code
+                    with self.assertRaises(storage.Problem):
+                        planfix.fetch(901)
+                    connect.assert_called_once()
+
     def test_issue_projection(self):
         self.load()
         self.client.publish(self.client.preview())

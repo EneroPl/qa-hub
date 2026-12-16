@@ -7,6 +7,7 @@ import socket
 import ssl
 import threading
 import time
+from contextlib import contextmanager
 
 from .storage import database, Problem
 
@@ -16,6 +17,7 @@ FINISHED = {'выполнена', 'выполненная', 'завершена'
 _job = {}
 _lock = threading.Lock()
 _last = 0.0
+_batch = threading.local()
 
 
 def enabled():
@@ -67,7 +69,7 @@ class LocalTransport(http.client.HTTPSConnection):
             raise
 
 
-def connection(host):
+def connection(host, *, direct_fallback=True):
     if os.getenv('QA_PLANFIX_LOCAL_LINK') == '1' and hasattr(socket,'AF_UNIX'):
         link = LocalTransport(host, timeout=12)
         try:
@@ -77,22 +79,57 @@ def connection(host):
             raise
         except OSError:
             link.close()
-            # Only fall back during connection setup, before sending the request.
+            if not direct_fallback:
+                raise
     return http.client.HTTPSConnection(host, timeout=10)
+
+
+@contextmanager
+def connection_batch():
+    """Share one verified connection only inside a single manual update."""
+    _batch.active = True
+    try:
+        yield
+    finally:
+        conn = getattr(_batch,'conn',None)
+        _batch.conn = None
+        _batch.active = False
+        if conn is not None:
+            conn.close()
 
 
 def fetch(rid, *, release=False, offset=None, children=False):
     global _last
     rid = release_id(rid)
-    time.sleep(max(0, 1.1 - (time.monotonic() - _last)))
-    _last = time.monotonic()
+    # Only retry interrupted reads. A status, validation or certificate error is definitive.
+    for attempt in range(3):
+        time.sleep(max(0, 1.1 - (time.monotonic() - _last)))
+        _last = time.monotonic()
+        try:
+            return read_once(rid,release,offset,children,attempt==2)
+        except ssl.SSLCertVerificationError:
+            raise Problem('Не удалось подтвердить сертификат Planfix. Данные не обновлены.',502) from None
+        except (OSError,http.client.HTTPException) as exc:
+            if attempt==2:
+                if isinstance(exc,TimeoutError):
+                    raise Problem('Истекло время ожидания ответа Planfix. Проверьте соединение с сервера.',504) from None
+                raise Problem('Соединение с Planfix прервано. Повторите обновление.',502) from None
+
+
+def read_once(rid,release,offset,children,last_attempt):
     fields = f'id,name,status,{FIELD}' if release else 'id,name,status'
     if not enabled():
         raise Problem('Подключение Planfix не настроено на сервере.', 503)
     host = os.environ['QA_PLANFIX_ORIGIN'].rstrip('/').split('//')[1]
-    conn = None
+    conn = getattr(_batch,'conn',None)
+    _batch.conn = None
     try:
-        conn = connection(host)
+        if conn and (conn.host!=host or time.monotonic()-_batch.started>35):
+            conn.close()
+            conn = None
+        if conn is None:
+            _batch.started = time.monotonic()
+            conn = connection(host,direct_fallback=last_attempt)
         headers = {'Accept': 'application/json', 'Authorization': 'Bearer '+os.environ['QA_PLANFIX_TOKEN']}
         if offset is None:
             conn.request('GET', f'/rest/task/{rid}?fields={fields}',headers=headers)
@@ -115,7 +152,15 @@ def fetch(rid, *, release=False, offset=None, children=False):
             raise Problem('Достигнут лимит запросов Planfix. Повторите обновление позже.', 429)
         if response.status != 200:
             raise Problem(f'Planfix ответил HTTP {response.status}. Попробуйте позже.', 502)
-        data = json.loads(response.read(2*1024*1024))
+        payload = response.read(2*1024*1024+1)
+        if len(payload)>2*1024*1024:
+            raise Problem('Превышен размер ответа Planfix.',502)
+        if isinstance(response.length,int) and response.length > 0:
+            raise http.client.IncompleteRead(payload)
+        data = json.loads(payload)
+        if getattr(_batch,'active',False) and conn.sock is not None and not response.will_close:
+            _batch.conn = conn
+            conn = None
         if offset is not None:
             key = 'tasks' if children else 'items'
             if data.get('result')!='success' or not isinstance(data.get(key),list):
@@ -128,10 +173,8 @@ def fetch(rid, *, release=False, offset=None, children=False):
             raise ValueError()
         return dict(name=' '.join(t['name'].split())[:500],status=status_name(t),updated=int(time.time()))
     except ssl.SSLCertVerificationError:
-        raise Problem('Не удалось подтвердить сертификат Planfix. Данные не обновлены.',502) from None
-    except TimeoutError:
-        raise Problem('Истекло время ожидания ответа Planfix. Проверьте соединение с сервера.', 504) from None
-    except (OSError, http.client.HTTPException, RecursionError, TypeError, AttributeError, KeyError, ValueError):
+        raise
+    except (RecursionError, TypeError, AttributeError, KeyError, ValueError):
         raise Problem('Не удалось прочитать список задач из Planfix.', 502) from None
     finally:
         if conn is not None:
@@ -241,6 +284,7 @@ def _update(**values):
         _job.update(values)
 
 
+@connection_batch()
 def snapshot(rid, task=None):
     if task:
         with database() as db:
