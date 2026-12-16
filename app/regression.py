@@ -114,6 +114,24 @@ def _inputs(db,board,records=None):
         yield _task_inputs(task,board['tag'],report,path)
 
 
+def scope(db,board):
+    """Expose just the membership and document references used for this plan."""
+    tasks=[]
+    for item in _inputs(db,board):
+        task=item.task
+        report=item.report
+        ref=None
+        if report:
+            ref=dict(id=report['id'],task=task['id'],release=board['tag'],
+                     version=report['version'],rev=report['rev'],format=report.get('format','html'))
+        tasks.append(dict(id=task['id'],report=ref,otherReport=not ref and bool(task['report'] or task['otherReport'])))
+    status=board['regression']
+    state=dict(saved=status['saved'],outdated=status.get('outdated',False))
+    if 'result' in status:
+        state['result']=dict(stale=status['result']['stale'],rev=status['result']['rev'])
+    return dict(id=board['id'],tag=board['tag'],tasks=tasks,regression=state)
+
+
 def source(board,inputs):
     # Preserve the fingerprint of clean saved plans, invalidate ones with excluded evidence.
     items=[]
@@ -233,8 +251,10 @@ def access(db,board,kind,raw=None,user=None,match=None):
     fresh=generate(db,board,inputs)
     plan=saved['body'] if saved and not stale else fresh
     stamp_id=MARKER.search(plan)[1]
-    original=run['body'] if kind=='results' and run else plan
-    etag='"'+digest(original+str(saved['rev'] if saved else 0)+str(run['rev'] if run else 0)+fingerprint)+'"'
+    # Both writes use the validator of GET plan.md. Each accepted run advances it.
+    original=run['body'] if raw is None and kind=='results' and run else plan
+    revisions=(saved['rev'] if saved else 0,run['rev'] if run else 0)
+    etag='"'+digest(original+json.dumps(revisions)+fingerprint)+'"'
     if raw is None:
         if kind=='results' and not run:
             raise Problem('Результат ещё не опубликован.',404)

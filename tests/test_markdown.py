@@ -42,6 +42,147 @@ class MarkdownTests(unittest.TestCase):
         self.assertIn('text/markdown',self.c.headers['Content-Type'])
         return text,{**MD,'HTTP_IF_MATCH':self.c.headers['ETag']}
 
+    def test_codex_documents_without_session(self):
+        self.c.request('/api/password',dict(password='test-pass-only'))
+        created=self.c.request('/api/codex',dict(action='create'))
+        key=created['token']
+        self.c.request('/api/codex',dict(action='create'),409)
+        account=self.c.request('/api/me')
+        self.assertEqual(account['codexCreated'],created['created'])
+        self.assertNotIn(key,json.dumps(account))
+        with storage.database() as db:
+            self.assertEqual(db.execute('SELECT digest FROM codex_keys').fetchone()[0],server.uid_key(key))
+        client=Browser(self)
+        headers=dict(HTTP_X_QA_CODEX=key,HTTP_ORIGIN=None,HTTP_X_QA=None,CONTENT_TYPE='text/plain',
+                     HTTP_ACCEPT='text/plain')
+        self.assertEqual(client.request('/api/releases',headers=headers),{'releases':[{'id':800,'tag':'v2.10.0'}]})
+        self.assertIsNone(client.request('/api/releases/800/scope',headers=headers)['tasks'][0]['report'])
+        posted=client.request(QA,REPORT,headers=headers)
+        self.assertEqual(posted['action'],'new')
+        scope=client.request('/api/releases/800/scope',headers=headers)
+        self.assertEqual(scope['tasks'],[dict(id='901',otherReport=False,report=dict(id=posted['id'],task='901',
+                                  release='v2.10.0',version=1,rev=1,format='md'))])
+        self.assertNotIn('planfixIssues',json.dumps(scope))
+        for path in [QA,'/api'+posted['url']+'.md']:
+            self.assertEqual(client.request(path,headers=headers),REPORT)
+            self.assertIn('text/plain',client.headers['Content-Type'])
+        plan=client.request(BASE+'plan.md',headers=headers)
+        client.request(BASE+'plan.md',plan,headers={**headers,'HTTP_IF_MATCH':client.headers['ETag']})
+        for rev in (1,2):
+            plan=client.request(BASE+'plan.md',headers=headers)
+            h={**headers,'HTTP_IF_MATCH':client.headers['ETag']}
+            result=plan.replace(b'- [ ]',b'- [x]')+str(rev).encode()
+            self.assertEqual(client.request(BASE+'results.md',result,headers=h)['rev'],rev)
+            self.assertEqual(client.request(BASE+'results.md',headers=headers),result)
+            client.request(BASE+'results.md',result,409,h)
+        self.assertFalse(client.cookie)
+        self.c.request('/api/codex',dict(action='revoke'))
+        client.request(QA,None,401,headers)
+        self.assertEqual(self.c.request(QA),REPORT)
+
+    def test_codex_key_is_scoped_and_revocable(self):
+        key_path='/api/codex'
+        create={'action':'create'}
+        self.c.request(key_path,create,403)
+        self.c.request('/api/password',dict(password='test-pass-only'))
+        key=self.c.request(key_path,create)['token']
+        headers={'HTTP_X_QA_CODEX':key}
+        guest=Browser(self)
+        for path in [QA,BASE+'plan.md','/api/releases','/api/releases/800/scope']:
+            guest.request(path,None,401)
+            guest.request(path,None,401,{'HTTP_X_QA_CODEX':'codex'})
+            self.c.request(path,None,401,{'HTTP_X_QA_CODEX':'codex_'+'x'*43})
+        for path in ['/api/users','/api/me','/api/sync','/api/reports','/api/board/800','/file/1/download']:
+            self.c.request(path,None,403,headers)
+        for path in ['/api/password','/api/login','/api/codex','/api/users','/api/sync','/api/invitations']:
+            self.c.request(path,{},403,headers)
+        guest.request(QA,REPORT,403,{**headers,**MD,'HTTP_ORIGIN':'https://example.org'})
+        self.c.request(QA,REPORT,403,{**MD,'HTTP_X_QA':None})
+        self.c.request('/api/password',dict(old='test-pass-only',password='another-test-secret'))
+        guest.request(QA,None,401,headers)
+        cred=dict(login='tester',password='test-pass-only')
+        self.c.request('/api/users',dict(**cred,name='Tester',role='tester'))
+        tester=Browser(self)
+        uid=tester.request('/api/login',cred)['id']
+        tester.request(QA,REPORT,headers=MD)
+        limited={'HTTP_X_QA_CODEX':self.c.request(key_path,create)['token']}
+        guest.request(QA,REPORT.replace(b'pc=pass',b'pc=fail'),403,{**limited,**MD})
+        for role,active in [('tester',False),('viewer',True)]:
+            tester.request('/api/login',cred)
+            t={'HTTP_X_QA_CODEX':tester.request(key_path,create)['token']}
+            self.c.request('/api/users',dict(id=uid,role=role,active=active))
+            guest.request(QA,None,401,t)
+            if role=='viewer':
+                tester.request('/api/login',cred)
+                tester.request(key_path,create,403)
+            self.c.request('/api/users',dict(id=uid,role='tester',active=True))
+            guest.request(QA,None,401,t)
+
+    def test_inline_text_and_report_concurrency(self):
+        plain={'CONTENT_TYPE':'text/plain; charset=utf-8'}
+        get={'QUERY_STRING':'format=text'}
+        added=self.c.request(QA,REPORT,headers={**plain,'HTTP_IF_NONE_MATCH':'*'})
+        self.assertEqual(added['url'],'/reports/901/v1/r1')
+        tag=self.c.headers['ETag']
+        self.assertEqual(self.c.request(QA,headers=get),REPORT)
+        self.assertEqual(self.c.headers['ETag'],tag)
+        self.assertEqual(self.c.headers['Content-Disposition'],'inline')
+        self.assertEqual(self.c.headers['Content-Type'],'text/plain; charset=utf-8')
+        path='/api'+added['url']+'.md'
+        self.assertEqual(self.c.request(path,headers={'HTTP_ACCEPT':'text/plain'}),REPORT)
+        self.assertEqual(self.c.headers['Content-Type'],'text/plain; charset=utf-8')
+        self.c.request(path,headers={'HTTP_ACCEPT':'text/plain','QUERY_STRING':'format=md'})
+        self.assertIn('text/markdown',self.c.headers['Content-Type'])
+        self.c.request(QA,None,400,{'QUERY_STRING':'format=text&format=md'})
+        self.c.request(QA,None,400,{'QUERY_STRING':'format=html'})
+        other=REPORT.replace(b'pc=pass',b'pc=fail')
+        self.c.request(QA,other,409,{**plain,'HTTP_IF_NONE_MATCH':'*'})
+        changed=self.c.request(QA,other,headers={**plain,'HTTP_IF_MATCH':tag})
+        self.assertEqual(changed['url'],'/reports/901/v1/r2')
+        self.assertNotEqual(self.c.headers['ETag'],tag)
+        self.c.request(QA,REPORT,409,{**plain,'HTTP_IF_MATCH':tag})
+        duplicate=self.c.request(QA,other,headers=plain)
+        self.assertEqual(duplicate,{**changed,'action':'duplicate'})
+        self.assertEqual(self.c.request(QA,headers=get),other)
+        self.assertEqual(self.c.request(path,headers=get),REPORT)
+
+    def test_inline_regression_roundtrip(self):
+        text,h=self.get_plan()
+        for name in ['plan.md','generated.md']:
+            self.assertEqual(self.c.request(BASE+name,headers={'QUERY_STRING':'format=text'}),text)
+            self.assertEqual(self.c.headers['ETag'],h['HTTP_IF_MATCH'])
+            self.assertEqual(self.c.headers['Content-Type'],'text/plain; charset=utf-8')
+        self.c.request(BASE+'plan.md',text,headers={**h,'CONTENT_TYPE':'text/plain'})
+        current=self.c.request(BASE+'plan.md',headers={'HTTP_ACCEPT':'text/plain'})
+        result=current.replace(b'- [ ]',b'- [x]')
+        self.c.request(BASE+'results.md',result,headers={'HTTP_IF_MATCH':self.c.headers['ETag'],
+                                                         'CONTENT_TYPE':'text/plain'})
+        self.assertEqual(self.c.request(BASE+'results.md',headers={'QUERY_STRING':'format=text'}),result)
+        self.assertEqual(self.c.headers['Content-Type'],'text/plain; charset=utf-8')
+        self.assertEqual(self.c.request(BASE+'results.md'),result)
+        self.assertIn('text/markdown',self.c.headers['Content-Type'])
+
+    def test_second_result_uses_fresh_plan_etag(self):
+        for saved in (False,True):
+            with self.subTest(saved=saved):
+                if saved:
+                    plan,h=self.get_plan()
+                    self.c.request(BASE+'plan.md',plan+b'\n## Extra\n',headers=h)
+                first,old=self.get_plan()
+                run=first.replace(b'- [ ]',b'- [x]')+b'\nFirst\n'
+                rev=self.c.request(BASE+'results.md',run,headers=old)['rev']
+                again,h=self.get_plan()
+                self.assertEqual(first,again)
+                self.assertNotEqual(h,old)
+                second=again.replace(b'- [ ]',b'- [!]')+b'\nSecond\n'
+                self.c.request(BASE+'results.md',second,409,old)
+                self.assertEqual(self.c.request(BASE+'results.md',second,headers=h)['rev'],rev+1)
+                self.c.request(BASE+'results.md',run,409,h)
+                self.assertEqual(self.c.request(BASE+'results.md'),second)
+        plan,h=self.get_plan()
+        self.c.request(BASE+'plan.md',plan+b'\nUpdated\n',headers=h)
+        self.c.request(BASE+'results.md',second,409,h)
+
     def test_incidental_findings_stay_in_report_only(self):
         report=REPORT+'''
 ## Попутно SIDE-1 · В другом меню

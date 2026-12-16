@@ -10,7 +10,7 @@ from collections import deque
 from hashlib import sha256
 from http.cookies import SimpleCookie
 from http import HTTPStatus
-from urllib.parse import urlsplit, unquote
+from urllib.parse import parse_qs, urlsplit, unquote
 from wsgiref.util import FileWrapper
 
 from .storage import (ROOT, TEMP, DATA, ROLES, database, public_user, matches, password, plan,
@@ -29,6 +29,7 @@ REVISION = os.getenv('QA_REVISION', 'local')
 AUTH_COOKIE = '__Host-ygqa' if EXTERNAL else 'ygqa'
 PUBLIC = {'/ui.js', '/ui.css', '/brand.svg', '/board.js','/board.css','/markdown.js','/markdown.css'}
 MARKDOWN = 'text/markdown; charset=utf-8'
+PLAIN = 'text/plain; charset=utf-8'
 attempts = deque()
 guard = threading.Lock()
 upload_slot = threading.BoundedSemaphore(1)
@@ -62,6 +63,35 @@ def uid_key(token):
     return sha256(token.encode()).hexdigest()
 
 
+def codex_key(db,user,args):
+    check_role(user,'tester','admin')
+    if not user['secret']:
+        raise Problem('Сначала задайте пароль учётной записи.',403)
+    if args.get('action')=='revoke':
+        db.execute('DELETE FROM codex_keys WHERE uid=?',(user['id'],))
+        return {'ok':True}
+    if args.get('action')!='create':
+        raise Problem('Выберите создание или отзыв ключа.')
+    token='codex_'+secrets.token_urlsafe(32)
+    created=int(time.time())
+    try:
+        db.execute('INSERT INTO codex_keys VALUES(?,?,?)',(user['id'],uid_key(token),created))
+    except sqlite3.IntegrityError:
+        raise Problem('Ключ уже создан. Для замены сначала отзовите его.',409) from None
+    return dict(token=token,created=created)
+
+
+def codex_user(db,token):
+    if re.fullmatch(r'codex_[A-Za-z0-9_-]{43}',token):
+        row=db.execute("""SELECT u.id FROM codex_keys k JOIN users u ON u.id=k.uid
+                          WHERE k.digest=? AND u.active=1 AND u.role IN ('tester','admin')""",
+                       (uid_key(token),)).fetchone()
+        if row:
+            # A document key never grants administrative privileges.
+            return dict(id=row['id'],role='tester')
+    raise Problem('Ключ Codex недействителен или отозван.',401)
+
+
 def validate_login(value):
     if not isinstance(value, str) or not re.fullmatch('[a-zA-Z0-9._-]{2,40}', value):
         raise Problem('Для логина используйте от 2 до 40 латинских букв, цифры, точку, дефис или подчёркивание.')
@@ -86,6 +116,8 @@ def edit_users(db, user, args):
         if args.get('password'):
             db.execute('UPDATE users SET secret=? WHERE id=?', (password(args['password']), target))
         db.execute('DELETE FROM sessions WHERE uid=?', (target,))
+        if args.get('password') or role=='viewer' or args.get('active') is not True:
+            db.execute('DELETE FROM codex_keys WHERE uid=?',(target,))
         if role != 'admin' or args.get('active') is not True:
             db.execute('DELETE FROM invitations WHERE issuer=?', (target,))
     else:
@@ -211,15 +243,24 @@ def finish(db, user, args, cancel=False):
     return {'ok': True}
 
 
-def new_report(db,user,task,raw,confirmed):
+def report_etag(row):
+    return f'"report-{row["id"]}"'
+
+
+def new_report(db,user,task,raw,confirmed,match=None,create=None):
     info=md.extract(raw,task)
     db.execute('BEGIN IMMEDIATE')
+    current=latest(db,task)
+    if (match is not None and (not current or match!=report_etag(current))) or (
+            create is not None and (create!='*' or current)):
+        raise Problem('Отчёт уже изменился. Получите последнюю редакцию и сверьте изменения.',409)
     action,previous=plan(db,info,user)
     if action=='duplicate':
-        return dict(id=previous,action=action)
+        row=db.execute('SELECT version,rev FROM reports WHERE id=?',(previous,)).fetchone()
+        return dict(id=previous,action=action,version=row['version'],rev=row['rev'])
     if action=='retest' and not confirmed:
         raise Problem('Подтвердите ретест заголовком X-QA-Retest: 1.',409)
-    rev=latest(db,task)['rev']+1 if action=='revision' else 1
+    rev=current['rev']+1 if action=='revision' else 1
     src=TEMP/(secrets.token_hex(24)+'.part')
     try:
         src.write_bytes(raw)
@@ -289,8 +330,8 @@ class Request:
         raise Problem('Неверный формат запроса.')
 
     def read_md(self):
-        if self.env.get('CONTENT_TYPE','').split(';')[0].strip().lower()!='text/markdown':
-            raise Problem('Ожидается Content-Type text/markdown.',415)
+        if self.env.get('CONTENT_TYPE','').split(';')[0].strip().lower() not in ('text/markdown','text/plain'):
+            raise Problem('Ожидается Content-Type text/markdown или text/plain.',415)
         size=int(self.env.get('CONTENT_LENGTH') or 0)
         if not 0<size<=md.LIMIT:
             raise Problem('Нужен непустой Markdown до 2 МиБ.',413)
@@ -298,6 +339,17 @@ class Request:
         if len(raw)!=size:
             raise Problem('Загрузка прервалась.')
         return raw
+
+    def send_md(self,text):
+        formats=parse_qs(self.env.get('QUERY_STRING',''),keep_blank_values=True).get('format')
+        if formats is None:
+            plain=self.env.get('HTTP_ACCEPT','').split(',',1)[0].split(';',1)[0].strip().lower()=='text/plain'
+        elif formats in (['text'],['md']):
+            plain=formats==['text']
+        else:
+            raise Problem('Укажите один формат документа, text или md.')
+        self.headers.extend([('Vary','Accept'),('Content-Disposition','inline')])
+        return self.respond(text.encode(),mime=PLAIN if plain else MARKDOWN)
 
     def document(self,db,user,match):
         rid,kind=int(match[1]),match[2]
@@ -312,7 +364,7 @@ class Request:
             return self.respond(regression.access(db,data,kind,raw,user,self.env.get('HTTP_IF_MATCH')))
         text,etag,stale=regression.access(db,data,kind)
         self.headers.extend([('ETag',etag),('X-Plan-Stale',str(int(stale)))])
-        return self.respond(text.encode(),mime=MARKDOWN)
+        return self.send_md(text)
 
     def login(self, db, args):
         login = validate_login(args.get('login'))
@@ -345,6 +397,12 @@ class Request:
             raise Problem('Откройте сервис по настроенному адресу.', 403)
         if env['REQUEST_METHOD'] not in ('GET', 'POST'):
             raise Problem('Метод не поддерживается.', 405)
+        token=env.get('HTTP_X_QA_CODEX')
+        if token is not None:
+            if env.get('HTTP_ORIGIN') not in (None,origin):
+                raise Problem('Отклонён запрос с другого сайта.',403)
+            with database() as db:
+                return self.documents(db,codex_user(db,token))
         if self.post and (env.get('HTTP_ORIGIN') != origin or env.get('HTTP_X_QA') != '1'):
             raise Problem('Отклонён запрос с другого сайта.', 403)
         if not self.post:
@@ -377,26 +435,14 @@ class Request:
                 user = db.execute('SELECT * FROM users WHERE id=1').fetchone()
             if not user:
                 raise Problem('Войдите в сервис.', 401)
-            doc=re.fullmatch(r'/api/releases/([1-9][0-9]{0,9})/regression/(plan|generated|results)\.md',path)
-            if doc:
-                return self.document(db,user,doc)
-            report=re.fullmatch(rf'/api/reports/({TASK})(?:/v([1-9]\d{{0,5}})/r([1-9]\d{{0,8}}))?\.md',path)
-            if report:
-                task,version,rev=report.groups()
-                if self.post:
-                    check_role(user,'tester','admin')
-                    if version:
-                        raise Problem('Версии доступны только для чтения.',405)
-                    return self.respond(new_report(db,user,task,self.read_md(),env.get('HTTP_X_QA_RETEST')=='1'))
-                row=db.execute('SELECT * FROM reports WHERE task=? AND version=? AND rev=?',
-                               (task,version,rev)).fetchone() if version else latest(db,task)
-                if not row or not location(row['sha']).is_file():
-                    raise Problem('Отчёт не найден.',404)
-                return self.respond(md.render(location(row['sha']),json.loads(row['payload'])).encode(),mime=MARKDOWN)
+            if path=='/api/releases' or path.startswith(('/api/releases/','/api/reports/')):
+                return self.documents(db,user)
             if self.post:
                 if path == '/api/preview':
                     return self.respond(preview(db,user,env))
                 args = self.body()
+                if path == '/api/codex':
+                    return self.respond(codex_key(db,user,args))
                 if path == '/api/profile':
                     return self.respond(board.profile(db,user['id'],args))
                 if path == '/api/sync':
@@ -411,6 +457,7 @@ class Request:
                     if not updated.rowcount:
                         raise Problem('Пароль уже изменён. Обновите страницу.', 409)
                     db.execute('DELETE FROM sessions WHERE uid=?',(user['id'],))
+                    db.execute('DELETE FROM codex_keys WHERE uid=?',(user['id'],))
                     self.new_session(db,user['id'])
                     return self.respond({'ok':True})
                 if path == '/api/users':
@@ -419,7 +466,9 @@ class Request:
                     return self.respond(invitations(db,user,args,origin))
             else:
                 if path == '/api/me':
+                    key=db.execute('SELECT created FROM codex_keys WHERE uid=?',(user['id'],)).fetchone()
                     return self.respond(dict(user=public_user(user),setup=local_setup,external=bool(EXTERNAL),
+                                             codexCreated=key[0] if key else None,
                                              planfix=PLANFIX,linkBase=LINK_BASE,connected=planfix.enabled(),
                                              preferences=board.preferences(db,user['id']),releases=board.releases(db),
                                              sync=planfix.progress(),
@@ -454,6 +503,41 @@ class Request:
                     return self.respond(file, mime='text/html; charset=utf-8',
                                         csp=report_csp(json.loads(item['payload'])['scripts']))
         raise Problem('Страница не найдена.',404)
+
+    def documents(self,db,user):
+        # This is the entire allowlist for X-QA-Codex, even when cookies are also sent.
+        path,env=self.path,self.env
+        if not self.post:
+            if path=='/api/releases':
+                return self.respond(dict(releases=[dict(id=r['id'],tag=r['tag']) for r in board.releases(db)]))
+            scope=re.fullmatch(r'/api/releases/([1-9][0-9]{0,9})/scope',path)
+            if scope:
+                db.execute('BEGIN')
+                return self.respond(regression.scope(db,board.build(db,int(scope[1]))))
+        doc=re.fullmatch(r'/api/releases/([1-9][0-9]{0,9})/regression/(plan|generated|results)\.md',path)
+        if doc:
+            return self.document(db,user,doc)
+        report=re.fullmatch(rf'/api/reports/({TASK})(?:/v([1-9]\d{{0,5}})/r([1-9]\d{{0,8}}))?\.md',path)
+        if not report:
+            if 'HTTP_X_QA_CODEX' in env:
+                raise Problem('Ключ Codex разрешает только операции с документами и чтение состава релиза.',403)
+            raise Problem('Страница не найдена.',404)
+        task,version,rev=report.groups()
+        if self.post:
+            check_role(user,'tester','admin')
+            if version:
+                raise Problem('Версии доступны только для чтения.',405)
+            result=new_report(db,user,task,self.read_md(),env.get('HTTP_X_QA_RETEST')=='1',
+                              env.get('HTTP_IF_MATCH'),env.get('HTTP_IF_NONE_MATCH'))
+            result['url']=f"/reports/{task}/v{result['version']}/r{result['rev']}"
+            self.headers.append(('ETag',report_etag(result)))
+            return self.respond(result)
+        row=db.execute('SELECT * FROM reports WHERE task=? AND version=? AND rev=?',
+                       (task,version,rev)).fetchone() if version else latest(db,task)
+        if not row or not location(row['sha']).is_file():
+            raise Problem('Отчёт не найден.',404)
+        self.headers.append(('ETag',report_etag(row)))
+        return self.send_md(md.render(location(row['sha']),json.loads(row['payload'])))
 
 
 def app(env, start):

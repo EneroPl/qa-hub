@@ -47,6 +47,8 @@ def init():
         INSERT OR IGNORE INTO users(id,name,login,role) VALUES (1,'Administrator','admin','admin');
         CREATE TABLE IF NOT EXISTS sessions(
           key TEXT PRIMARY KEY, uid INTEGER REFERENCES users(id), expires INTEGER);
+        CREATE TABLE IF NOT EXISTS codex_keys(
+          uid INTEGER PRIMARY KEY REFERENCES users(id), digest TEXT UNIQUE NOT NULL, created INTEGER NOT NULL);
         CREATE TABLE IF NOT EXISTS invitations(
           id INTEGER PRIMARY KEY AUTOINCREMENT, key TEXT UNIQUE NOT NULL,
           login TEXT UNIQUE COLLATE NOCASE NOT NULL, name TEXT NOT NULL, role TEXT NOT NULL,

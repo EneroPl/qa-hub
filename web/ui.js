@@ -84,6 +84,8 @@ function dismissMenu(){
 }
 dlg.addEventListener('click',e=>{if(e.target===dlg&&dlg.classList.contains('drawer')&&e.clientX<dlg.getBoundingClientRect().left)dlg.close()});
 dlg.onclose=()=>{
+  const key=$('#codex-token',dlg);
+  if(key)key.value='';
   if(staged?.token&&staged.action!=='duplicate')api('cancel',{token:staged.token}).catch(()=>{});
   staged=null
 };
@@ -188,6 +190,9 @@ function settings(){
       <p class="muted">Роль</p><p>${names[me.role]}</p>
       <p class="muted">${session.external?'Адрес сервиса':'Локальная копия на этом ПК'}</p>
       <div class="between"><span>${esc(sharedLink('/'))}</span>${button('copy-site','Скопировать адрес','link','small-btn')}</div>
+      ${!session.setup&&editable()?`<p class="muted">Доступ Codex к документам</p>
+      <div class="between wrapline"><span>${session.codexCreated?'Ключ активен':'Нет ключа'}</span>
+        ${button('codex-key',session.codexCreated?'Управление':'Подключить',null,'text-btn')}</div>`:''}
     </div>
     <div class="account-actions">
       ${button('password',session.setup?'Задать пароль':'Сменить пароль',null,session.setup?'btn primary':'btn')}
@@ -202,6 +207,12 @@ function settings(){
     ${invites.map(p=>memberRow(p,true)).join('')}
   </section>`:'';
   shell('settings',title('Настройки')+`<div class="columns">${profile}<div class="stack">${planfixSettings()}${team}</div></div>`)
+}
+function codexDialog(){
+  const active=!!session.codexCreated;
+  modal('Доступ Codex',`<p>С этим ключом QA Kit может читать состав релизов, отчёты и планы, публиковать ваши отчёты и результаты регресса.</p>
+    <p class="muted">${active?'Ключ создан '+esc(when(session.codexCreated))+'. После отзыва подключённый скилл потеряет доступ.':'Для каждого пользователя действует один ключ. После смены пароля потребуется новый.'}</p>
+    ${msg}<div class="actions">${button('close','Отмена')}${button(active?'codex-revoke':'codex-create',active?'Отозвать ключ':'Создать ключ',null,'btn primary')}</div>`)
 }
 function person(p){
   modal(p?'Изменить пользователя':'Пригласить коллегу',`<form id="person" class="stack">
@@ -516,6 +527,24 @@ async function act(b){
   if(type==='profile')openMenu(b);
   if(type==='history')historyPanel(byTask(b.dataset.task));
   if(type==='upload')showUpload();
+  if(type==='codex-key')codexDialog();
+  if(type==='codex-create'||type==='codex-revoke'){
+    b.disabled=true;
+    try{
+      const data=await api('codex',{action:type==='codex-create'?'create':'revoke'});
+      session.codexCreated=data.created||null;
+      if(location.hash==='#settings')settings();
+      if(!data.token){dlg.close();toast('Ключ Codex отозван');return}
+      modal('Ключ для QA Kit',`<p>Сохраните ключ в защищённом хранилище QA Kit. Он показывается один раз. Не отправляйте его в чат.</p>
+        <label class="form">X-QA-Codex<input readonly id="codex-token" autocomplete="off"></label>
+        <div class="actions">${button('close','Закрыть')}${button('codex-copy','Скопировать ключ','link','btn primary')}</div>`);
+      $('#codex-token').value=data.token
+    }finally{b.disabled=false}
+  }
+  if(type==='codex-copy'){
+    const field=$('#codex-token');field.select();
+    try{await navigator.clipboard.writeText(field.value);b.textContent='Скопировано'}catch{b.textContent='Нажмите Ctrl+C'}
+  }
   if(type==='copy'||type==='copy-site'){
     const site=type==='copy-site';
     const url=sharedLink(site?'/':b.dataset.url);
@@ -532,6 +561,7 @@ async function act(b){
   if(type==='logout'){await api('logout',{});try{sessionStorage.removeItem('qa.review.v1.'+me.id)}catch{}login()}
   if(type==='password')modal('Пароль учётной записи',`<form id="pwd" class="stack"><p>Логин <b>${esc(me.login)}</b></p>
     ${session.setup?'':pwd('Текущий пароль','old')}${pwd('Новый пароль от 10 символов')}${pwd('Повторите пароль','confirm')}
+    ${session.codexCreated?'<p class="info">Смена пароля отзовёт текущий ключ Codex.</p>':''}
     ${msg}<button class="btn primary">Сохранить пароль</button></form>`);
   if(type==='invite')person();
   if(type==='revoke'){await api('invitations',{revoke:Number(b.dataset.uid)});await route();toast('Приглашение отозвано')}
