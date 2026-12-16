@@ -319,7 +319,7 @@ main.wrap:has(>.dashboard){padding-top:18px;--release-header-space:238px}
 .kit-line h3{font-size:15px;margin:0}.kit-count{font-size:12px;margin-left:5px;font-weight:500;color:#607792}
 .kit-all{font-size:13px;font-weight:550;color:var(--blue)}
 .kit-all:hover{text-decoration:underline}
-.kit-items{margin:7px 0 4px;max-height:clamp(112px,min(32dvh,92dvh - 424px),302px);overflow:auto;scroll-padding-block:6px;scrollbar-color:#bfcee4 transparent;scrollbar-width:thin}
+.kit-items{margin:7px 0 4px;max-height:clamp(112px,min(32dvh,92dvh - 465px),302px);overflow:auto;scroll-padding-block:6px;scrollbar-color:#bfcee4 transparent;scrollbar-width:thin}
 .kit-items:has(>label:nth-child(5)){border-block:1px solid #e2e7f1;scrollbar-gutter:stable}
 .kit-items:has(>label:nth-child(5)) + .kit-missing:empty + hr{border:0;margin:9px 0 0}
 .kit-items label+label{border-top:1px solid #eff2f8}
@@ -328,7 +328,7 @@ main.wrap:has(>.dashboard){padding-top:18px;--release-header-space:238px}
 .kit-items span{min-width:0;overflow-wrap:anywhere}
 .kit-items label,.kit-include{display:flex;align-items:baseline;gap:9px;cursor:pointer;padding-block:7px}
 .kit-dialog input[type=checkbox]{width:16px;height:16px;align-self:flex-start;margin:3px 0 0;flex:none;accent-color:var(--blue)}
-.kit-items small{margin-left:auto;white-space:nowrap;font-size:12px;color:#375989;background:#eef4fd;border-radius:6px;padding:2px 7px}
+.kit-items small{margin-left:auto;max-width:40%;white-space:normal;overflow-wrap:anywhere;flex:none;font-size:12px;color:#375989;background:#eef4fd;border-radius:6px;padding:2px 7px}
 .kit-body hr{border:none;border-top:1px solid #e2e7f1;margin:14px 0 10px}
 .kit-include{font-weight:600;padding-bottom:4px}
 .kit-context{margin:0 0 17px 25px}.kit-warning{color:#93430c}
@@ -348,7 +348,7 @@ main.wrap:has(>.dashboard){padding-top:18px;--release-header-space:238px}
  .kit-top,.kit-body,.kit-bottom{padding:13px 15px}
  .kit-top h2{font-size:18px}
  .kit-items label{display:grid;grid-template-columns:auto minmax(0,1fr);gap:4px 8px}
- .kit-items small{grid-column:2;margin-left:0;justify-self:start}
+ .kit-items small{grid-column:2;margin-left:0;max-width:100%;justify-self:start}
  .kit-field{grid-template-columns:minmax(0,1fr)}
  .kit-copy{width:100%}
 }

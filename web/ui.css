@@ -99,8 +99,30 @@ dd{text-align:right}
 .trail .current{min-width:0;flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-weight:580}
 .trail .btn{height:36px}
 .viewer{display:flex;flex-direction:column;height:100dvh}
-.columns{display:grid;grid-template-columns:clamp(320px,31%,360px) minmax(0,1fr);gap:22px;align-items:start}
-.columns>.stack{gap:22px}
+.settings-page{width:min(100%,820px);margin-inline:auto}
+.settings-page .columns{display:grid;grid-template-columns:minmax(0,1fr);gap:18px}
+.settings-page .account-box{display:grid;grid-template-columns:minmax(0,1fr);gap:18px}
+.settings-page .account-box .connection{grid-row:auto;grid-column:auto;border-inline:0;padding:16px 0;border-block:1px solid var(--edge)}
+.settings-page .connection .between{gap:8px;flex-wrap:wrap}
+.settings-page .connection span{overflow-wrap:anywhere;min-width:0}
+.settings-page #prefs{grid-template-columns:repeat(2,minmax(0,1fr));gap:14px 18px}
+.settings-page #prefs>:not(.form){grid-column:1/-1}
+.settings-page #prefs>.btn{justify-self:start;min-width:180px}
+.settings-page .account-actions{justify-content:space-between}
+.settings-page .account-actions .btn{flex:0 1 auto}
+.pref-switch{display:flex;justify-content:space-between;align-items:center;gap:16px;min-height:30px;font-weight:550;cursor:pointer}
+.pref-switch input[type=checkbox]{appearance:none;cursor:pointer;flex:none;margin:0;width:40px;height:23px;border:1px solid transparent;border-radius:16px;background:#8595aa;padding:2px;transition:background .15s ease}
+.pref-switch input[type=checkbox]:checked{background:var(--blue)}
+.pref-switch input:before{content:"";display:block;width:17px;height:17px;border-radius:50%;background:white;box-shadow:0 1px 3px #17223440;transition:transform .15s ease}
+.pref-switch input:checked:before{transform:translateX(17px)}
+.pref-switch input:disabled{cursor:not-allowed;opacity:.45}
+.pref-switch:has(:disabled){cursor:default;color:var(--muted)}
+@media(max-width:620px){
+ .settings-page #prefs{grid-template-columns:minmax(0,1fr)}
+ .settings-page #prefs>.btn{width:100%}
+ .settings-page .account-actions .btn{flex:1 1 auto}
+}
+@media(forced-colors:active){.pref-switch input[type=checkbox]{appearance:auto}}
 .profile{display:flex;align-items:center;gap:12px}
 .profile .avatar{width:44px;height:44px;font-size:16px}
 .account{min-width:0;overflow-wrap:anywhere}

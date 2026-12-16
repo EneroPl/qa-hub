@@ -27,7 +27,7 @@ async function checkQaKit(page,root){
     calls++;
     assert.equal(r.request().headers()['x-qa'],'1');
     return denied?r.fulfill({status:502,json:{error:'Недоступно'}}):r.fulfill({json:{
-      id:'901',title:'Поиск',description:'Основная постановка\n<img src=x>',materials,images:[{id:'IMG-01',name:'Кадр',mime:'image/png',size:50}],warnings:[]}})
+      id:'901',title:'Поиск',description:'Основная постановка\n<img src=x>\n[ПК] Навести курсор\n[Android] Жест назад\n[iOS] Свайп вправо',materials,images:[{id:'IMG-01',name:'Кадр',mime:'image/png',size:50},{id:'IMG-02',name:'Android.png',mime:'image/png',size:60},{id:'IMG-03',name:'iOS.png',mime:'image/png',size:65}],warnings:[]}})
   });
   await page.goto(root+'/#releases/80/901?from=taskbook');
   const copy=page.locator('.kit-copy'),preview=page.locator('.kit-preview textarea');
@@ -36,7 +36,7 @@ async function checkQaKit(page,root){
   await page.locator('.kit-preview summary').click();
   assert.equal(await page.locator('.kit-dialog img').count(),0);
   const boxes=page.locator('.kit-items input'),context=page.locator('.kit-include input'),env=page.locator('#kit-env');
-  assert.equal(await boxes.count(),2);
+  assert.equal(await boxes.count(),12);
   assert.equal(await page.locator('.kit-items :checked').count(),2);
   assert(!await context.isChecked());
   assert.equal(calls,0);
@@ -58,13 +58,28 @@ async function checkQaKit(page,root){
   await page.getByText('Запрос скопирован.').waitFor();
   assert.equal(await clipboard(),text);
   await page.locator('.kit-all').click();
-  assert(await copy.isDisabled());
+  assert.equal(await page.locator('.kit-items :checked').count(),12);
+  const allBugs=await preview.inputValue();
+  for(const s of ['Пункт №45','Closed','Excluded 0','Unrelated QA issue','Баги, выбранные вручную'])assert(allBugs.includes(s),s);
   await page.locator('.kit-all').click();
-  await boxes.first().uncheck();
+  assert(await copy.isDisabled());
+  await boxes.nth(1).check();
   assert(!(await preview.inputValue()).includes('№45'));
   await env.selectOption('canary');
   await context.check();
-  await page.locator('.kit-context').filter({hasText:'Изображений — 1'}).waitFor();
+  await page.locator('.kit-context').filter({hasText:'Изображений — 3'}).waitFor();
+  const device=page.locator('#kit-device');
+  assert.deepEqual(await device.locator('option').allTextContents(),['Все устройства','Браузер ПК','Мобильное приложение Android','Мобильное приложение iOS']);
+  for(const [key,yes,no] of [
+    ['pc',['Навести курсор','Браузер ПК'],['Жест назад','Свайп вправо','IMG-02','IMG-03']],
+    ['android',['Жест назад','IMG-02'],['Свайп вправо','Навести курсор','IMG-03']],
+    ['ios',['Свайп вправо','IMG-03'],['Жест назад','Навести курсор','IMG-02']],
+    ['all',['Навести курсор','Жест назад','Свайп вправо','IMG-02','IMG-03'],[]]]){
+    await device.selectOption(key);
+    const draft=await preview.inputValue();
+    for(const s of [...yes,'IMG-01'])assert(draft.includes(s),key+' missing '+s);
+    for(const s of no)assert(!draft.includes(s),key+' unexpected '+s)
+  }
   assert.equal(calls,1);
   assert(!(await preview.inputValue()).includes('iVBOR'));
   await copy.click();
@@ -133,9 +148,20 @@ async function checkQaKit(page,root){
   task.planfixIssues=task.planfixIssues.slice(5);
   await copy.click();
   await page.locator('#toast').filter({hasText:'Данные задачи изменились'}).waitFor();
-  assert(await page.locator('.kit-generate').isDisabled());
+  assert(await page.locator('.kit-generate').isEnabled());
+  await page.locator('.kit-generate').click();
+  assert.equal(await page.locator('.kit-items :checked').count(),0);
+  assert(await copy.isDisabled());
+  await boxes.first().check();
+  assert(!await copy.isDisabled());
+  await page.keyboard.press('Escape');
   assert.equal(await clipboard(),one);
   assert(methods.length>=5&&methods.every(m=>m==='GET'));
+  task.issues=[];task.planfixIssues=[];task.checklist=[];
+  await page.reload();
+  await page.locator('.kit-generate').click();
+  assert.equal(await boxes.count(),0);assert(await copy.isDisabled());
+  await page.keyboard.press('Escape');
   release.requestStamp='example';
   task.planfixIssues=Array.from({length:20},(_,i)=>({key:'pf-task-'+(700+i),
     title:'Bug: Уведомление '+i+' '+(i===6?'test'.repeat(120):'для выбранной задачи'),
@@ -155,9 +181,9 @@ async function checkQaKit(page,root){
     assert(await copy.evaluate(el=>el.getBoundingClientRect().bottom<=innerHeight))
   }
   await page.locator('.kit-all').click();assert(await copy.isDisabled());
-  await boxes.last().check();await copy.click();
+  await boxes.last().check();await device.selectOption('android');await copy.click();
   await page.getByText('Запрос скопирован.').waitFor();
-  assert.deepEqual(registered,{bugs:['719'],context:false,stamp:'example'});
+  assert.deepEqual(registered,{bugs:['719'],context:false,stamp:'example',device:'android'});
   const last=await clipboard();
   assert(last.includes('№719')&&!last.includes('№718'));
   console.log('QA Kit OK. Exact bug statuses, descriptions, selection, duplicate and stale snapshot handling.')

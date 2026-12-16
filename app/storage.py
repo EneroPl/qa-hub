@@ -122,6 +122,7 @@ def init():
           uid INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
           rid INTEGER NOT NULL REFERENCES releases(id) ON DELETE CASCADE,
           task TEXT NOT NULL, tag TEXT NOT NULL, bugs TEXT NOT NULL, context INTEGER NOT NULL,
+          device TEXT NOT NULL DEFAULT 'all',
           PRIMARY KEY(uid,rid,task));
         CREATE TRIGGER IF NOT EXISTS clear_kit_requests AFTER UPDATE OF active,role,secret ON users
         WHEN NEW.active!=1 OR NEW.role='viewer' OR NEW.secret IS NOT OLD.secret
@@ -151,6 +152,10 @@ def init():
           uid INTEGER NOT NULL, rid INTEGER NOT NULL, task TEXT NOT NULL,
           PRIMARY KEY(uid,rid,task),
           FOREIGN KEY(uid,rid,task) REFERENCES subscriptions(uid,rid,task) ON DELETE CASCADE);
+        CREATE TABLE IF NOT EXISTS test_starts(
+          uid INTEGER NOT NULL, rid INTEGER NOT NULL, task TEXT NOT NULL, test TEXT NOT NULL,
+          PRIMARY KEY(uid,rid,task,test),
+          FOREIGN KEY(uid,rid,task) REFERENCES auto_follows(uid,rid,task) ON DELETE CASCADE);
         CREATE TABLE IF NOT EXISTS unfollowed(
           uid INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
           rid INTEGER NOT NULL REFERENCES releases(id) ON DELETE CASCADE,
@@ -171,6 +176,8 @@ def init():
         CREATE INDEX IF NOT EXISTS chronicle_by_reader ON chronicle(uid,viewed,id);
         CREATE INDEX IF NOT EXISTS chronicle_by_task ON chronicle(uid,rid,task);
         """)
+        if 'device' not in {row[1] for row in db.execute('PRAGMA table_info(kit_requests)')}:
+            db.execute("ALTER TABLE kit_requests ADD COLUMN device TEXT NOT NULL DEFAULT 'all'")
         from . import quality
         quality.init(db)
         cleanup(db)

@@ -305,6 +305,34 @@ class TaskbookTests(unittest.TestCase):
         self.user.request(READ,dict(id=key,read='yes'),400)
         self.user.request(BOOK,None,400,{'QUERY_STRING':'show=unknown'})
 
+    def test_assignment_is_not_a_start_or_an_acknowledgement(self):
+        self.user.request('/api/planfix/accounts',dict(id=1,employee='user:55'))
+        self.user.request('/api/profile',dict(name='Admin',autoSubscribe=True,employee='user:55'))
+        self.test.update(status='В работе')
+        self.task['subtasks'].append(self.test)
+        self.task['assignments']={'601':dict(id='user:55',name='QA')}
+        def stage(expected):
+            self.sync()
+            page=self.user.request(BOOK)
+            self.assertEqual(page['tasks'][0]['qaStatus'],expected)
+            return page
+        page=stage('На тест')
+        self.assertTrue(page['events'][0]['added'])
+        self.user.request(READ,dict(id=page['events'][0]['id'],read=True))
+        stage('На тест')
+        self.dev.update(done=True,status='Выполненная')
+        self.test.update(status='Очередь')
+        stage('На тест')
+        self.test.update(status='В работе')
+        stage('Тестирую')
+        stage('Тестирую')
+        self.test.update(status='В ретест')
+        stage('На ретест')
+        self.test.update(status='Выполненная',done=True)
+        stage('Проверено')
+        self.test.update(status='В работе',done=False,children=[dict(id=705,name='Проверил',done=True)])
+        stage('Тестирую')
+
     def test_automatic_assignment_scope_transfers_and_opt_out(self):
         from app import follows,live
         accounts='/api/planfix/accounts'

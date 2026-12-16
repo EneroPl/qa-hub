@@ -72,6 +72,14 @@ async function run() {
     }
     await visit('/#settings','.profile');
     await check('settings');
+    const switches=page.locator('#prefs [role=switch]');
+    assert.equal(await switches.count(),2);
+    assert(await switches.nth(1).isDisabled());
+    await switches.first().click();
+    assert(await switches.first().isChecked());
+    await switches.first().press('Space');
+    assert(!await switches.first().isChecked());
+    assert(await page.locator('.settings-page').evaluate(e=>Math.abs((e.getBoundingClientRect().left+e.getBoundingClientRect().right)/2-document.documentElement.clientWidth/2)<2));
     data.users=[owner,longest,sample];
     data.invitations=[{...sample,expires:1797570000}];
     await page.reload();
@@ -103,8 +111,11 @@ async function run() {
     await check('member');
     const writes=[];
     page.on('request',req=>{if(req.method()!=='GET')writes.push(req.method()+' '+req.url())});
-    await visit('/','.empty');
-    assert.deepEqual(await page.locator('nav a').allTextContents(),['Релизы','Задачник','Настройки']);
+    data.taskbook={tasks:[],events:[],more:false,unread:0,stale:[]};
+    await visit('/','.book-welcome');
+    assert.equal(await page.locator('nav a[aria-current]').innerText(),'Дашборд');
+    await visit('/#releases','.empty');
+    assert.deepEqual(await page.locator('nav a').allTextContents(),['Дашборд','Релизы','Настройки']);
     data.me.user={...sample,role:'tester'};
     data.me.connected=true;
     data.taskbook={tasks:[],events:[],more:false,unread:0,stale:[]};
@@ -147,7 +158,7 @@ async function run() {
     await page.locator('[data-view=tasks]').click();
     await page.setViewportSize({width:1366,height:800});
     assert.equal(await page.locator('.taskbook .ticket').count(),7);
-    assert.deepEqual(await page.locator('.taskbook .lane-label').allTextContents(),['На ретест','Тестирую','На тест','Ожидание','Проверено']);
+    assert.deepEqual(await page.locator('.taskbook .lane-label').allTextContents(),['На тест','На ретест','Тестирую','Ожидание','Проверено']);
     assert.equal(await page.locator('[data-lane="На ретест"] .ticket[data-task="100002"]').count(),1);
     assert.equal(await page.locator('.taskbook .ticket a[draggable="false"]').count(),7);
     assert.equal(await page.locator('.lane.folded').count(),0);
@@ -263,7 +274,7 @@ async function run() {
     assert.equal(await page.locator('[data-act=upload],[data-act=qa-sync]').count(),0);
     assert.deepEqual(writes,[],'Viewer navigation must be read-only');
     data.me.user=owner;
-    await visit('/','.lanes');
+    await visit('/#releases','.lanes');
     await page.locator('[data-act=upload]').click();
     await check('upload',[320,360,600,768,1366]);
     await page.keyboard.press('Escape');
@@ -394,7 +405,7 @@ async function run() {
     await page.locator('.m-untested').click();
     assert.equal(await page.locator('.ticket').count(),1);
     data.me={...data.me,user:owner,releases:[],sources:[22,23],sync:{error:'Нет связи с Planfix'}};
-    await visit('/','.retry');
+    await visit('/#releases','.retry');
     assert.equal(await page.locator('[data-act=qa-sync]').count(),2);
     await check('retry',[320,360,600,768,1366]);
     data.me=null;

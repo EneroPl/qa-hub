@@ -11,10 +11,9 @@ function employeeLink(p){
 
 function autoFollowField(){
   const {employee,enabled}=session.autoFollow||{};
-  return `<div class="auto-follow"><label class="row">
-    <input type="checkbox" role="switch" name="autoSubscribe" ${!employee?'disabled':''} ${enabled?'checked':''}>
-    Автоподписка на задачи</label>
-    <p class="muted">${employee?`Planfix · ${esc(employee)}. Назначенные вам тесты добавят основные задачи в Задачник. При отключении останутся ручные подписки.`:
+  return `<div class="auto-follow"><label class="pref-switch">Автоподписка на задачи
+    <input type="checkbox" role="switch" name="autoSubscribe" ${!employee?'disabled':''} ${enabled?'checked':''}></label>
+    <p class="muted">${employee?`Planfix · ${esc(employee)}. Назначенные вам тесты добавят основные задачи на дашборд. При отключении останутся ручные подписки.`:
       me.role==='admin'?'Привяжите свой профиль к сотруднику Planfix.':'Попросите администратора привязать ваш профиль к сотруднику Planfix.'}</p>
     ${!employee&&me.role==='admin'?employeeLink(me):''}</div>`
 }
@@ -58,7 +57,7 @@ async function changeSubscription(onCard,button,nav){
     if(liveKeys)data.subscribed?liveKeys.add(key):liveKeys.delete(key);
     taskbookBadge(data.unread);
     if(!onCard)$('#subscription').innerHTML=subscriptionControl(release);
-    toast(data.subscribed?'Задача добавлена в задачник':'Подписка отменена')
+    toast(data.subscribed?'Задача добавлена на дашборд':'Подписка отменена')
   }finally{
     delete target.followingPending;
     if(onCard&&nav===navigation&&release===board){
@@ -157,7 +156,7 @@ function startLive(){
     if(liveKeys){
       const added=data.keys.filter(k=>!liveKeys.has(k)),removed=[...liveKeys].filter(k=>!keys.has(k));
       const list=arr=>arr.length===1?'№'+arr[0].split('/')[1]:arr.length;
-      const notice=[added.length&&'Добавлено в Задачник · '+list(added),removed.length&&'Убрано из Задачника · '+list(removed)].filter(Boolean);
+      const notice=[added.length&&'Добавлено на дашборд · '+list(added),removed.length&&'Убрано с дашборда · '+list(removed)].filter(Boolean);
       if(notice.length&&!dlg.open)toast(notice.join(' / '))
     }
     liveKeys=keys;
@@ -243,7 +242,7 @@ function trackBookSync(job,nav){
 }
 
 const qaColumns=[
-  ['На ретест','danger','sync'],['Тестирую','work','play'],['На тест','review','test'],
+  ['На тест','review','test'],['На ретест','danger','sync'],['Тестирую','work','play'],
   ['Ожидание','pause','pause'],['Проверено','done','ok']
 ];
 const noBookTest='Без тестовой подзадачи';
@@ -467,7 +466,7 @@ async function taskbookPage(nav){
   const data=await readTaskbook(bookFilter);
   if(nav!==navigation)return;
   bookSync=null;
-  document.title='Задачник · Yourgood QA';
+  document.title='Дашборд · Yourgood QA';
   shell('taskbook',`<div class="taskbook ${session.preferences?.compact?'dense':''}"></div>`);
   renderTaskbook(data);
   if(data.sync?.running)trackBookSync(data.sync,nav)

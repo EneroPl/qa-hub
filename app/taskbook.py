@@ -71,7 +71,11 @@ def signals(tag,item,tested):
     return tested,active
 
 
-def testing_lane(item,tests,development,open_bugs,tested):
+WORK={'в работе','in progress'}
+TESTING={'тестирование','на тестировании','тестирую'}
+
+
+def testing_lane(item,tests,development,open_bugs,tested,started=None):
     """One QA column per parent. Only a direct test can signal a retest."""
     if not item.get('treeLoaded') or planfix.task_checks(item) is None:
         return 'Ожидание','Нужно обновить подзадачи'
@@ -79,8 +83,17 @@ def testing_lane(item,tests,development,open_bugs,tested):
     states={normalized(t.get('status','')) for t in pending}
     if states & RETEST:
         return 'На ретест',''
-    if states & {'в работе','тестирование','на тестировании','тестирую','in progress'}:
+    if states & TESTING:
         return 'Тестирую',''
+    working=[t for t in pending if normalized(t.get('status','')) in WORK]
+    if working:
+        # Generic "in progress" can be the initial state of an auto-assigned test.
+        # A later transition or evidence under this test distinguishes actual work.
+        if started is None or any(str(t['id']) in started or any(
+                child['done'] or planfix.BUG.match(child['name'])
+                for child in planfix.walk(t.get('children',[]))) for t in working):
+            return 'Тестирую',''
+        return 'На тест','Тест назначен, начало проверки ещё не подтверждено'
     dev=lane(development)
     ready=dev=='Выполненная' or (not development and normalized(item['status']) in DONE)
     if not tests:
@@ -105,7 +118,7 @@ def testing_lane(item,tests,development,open_bugs,tested):
                         'На паузе':'Разработка на паузе'}.get(dev,'Разработка в очереди'))
 
 
-def card(release,tid,item,since,employee=None,tested=False):
+def card(release,tid,item,since,employee=None,tested=False,started=None):
     tests,development=work_nodes(release['tag'],item)
     mapping=item.get('assignments',{})
     mine=[t for t in tests if employee and (mapping.get(str(t['id'])) or {}).get('id')==employee]
@@ -117,7 +130,7 @@ def card(release,tid,item,since,employee=None,tested=False):
     for bug in bugs:
         stage=bug.get('status') or ('Выполнено' if bug['done'] else 'Открыт')
         counts[stage]=counts.get(stage,0)+1
-    qa,reason=testing_lane(item,personal,development,opened,tested)
+    qa,reason=testing_lane(item,personal,development,opened,tested,started)
     return dict(id=tid,release=release['id'],tag=release['tag'],name=item['name'],since=since,
                 status=lane(development),tests=statuses,
                 development=[dict(id=n['id'],status=n['status']) for n in development],
@@ -193,6 +206,27 @@ def mark(db,uid,args):
     return dict(unread=unread(db,uid))
 
 
+def track_test_starts(db,rid,tid,tag,previous,current):
+    if not previous.get('treeLoaded') or not current.get('treeLoaded'):
+        return
+    before={str(t['id']):t for t in work_nodes(tag,previous)[0]}
+    after={str(t['id']):t for t in work_nodes(tag,current)[0]}
+    for key in before.keys() | after.keys():
+        prior,latest=before.get(key),after.get(key)
+        def owner(source):
+            return (source.get('assignments',{}).get(key) or {}).get('id')
+        if (not prior or not latest or latest['done'] or owner(previous)!=owner(current)
+                or normalized(latest.get('status','')) not in WORK):
+            if prior and normalized(prior.get('status','')) in WORK:
+                db.execute('DELETE FROM test_starts WHERE rid=? AND task=? AND test=?',(rid,tid,key))
+            continue
+        if normalized(prior.get('status','')) not in WORK and owner(current):
+            db.execute('''INSERT OR IGNORE INTO test_starts
+                          SELECT a.uid,a.rid,a.task,? FROM auto_follows a
+                          JOIN planfix_accounts p ON p.uid=a.uid
+                          WHERE a.rid=? AND a.task=? AND p.employee=?''',(key,rid,tid,owner(current)))
+
+
 def observe(db,release,items,old,now):
     """The release, subscriptions and new notifications change in the same transaction."""
     rid,tag=release['id'],release['tag']
@@ -206,6 +240,7 @@ def observe(db,release,items,old,now):
         tested,before=tid in seen,{}
         if tid in old:
             tested,before=signals(tag,old[tid],tested)
+            track_test_starts(db,rid,tid,tag,old[tid],item)
         tested,after=signals(tag,item,tested)
         if tested and tid not in seen:
             db.execute('INSERT INTO tested_tasks VALUES(?,?)',(rid,tid))
@@ -232,6 +267,9 @@ def page(db,uid,query):
     linked=db.execute('SELECT employee FROM planfix_accounts WHERE uid=?',(uid,)).fetchone()
     seen={tuple(r) for r in db.execute('''SELECT t.rid,t.task FROM tested_tasks t JOIN subscriptions s
                                           ON s.rid=t.rid AND s.task=t.task WHERE s.uid=?''',(uid,))}
+    starts={}
+    for rid,task,test in db.execute('SELECT rid,task,test FROM test_starts WHERE uid=?',(uid,)):
+        starts.setdefault((rid,task),set()).add(test)
     cards={}
     stale=[]
     for r in db.execute('SELECT * FROM releases WHERE id IN (SELECT rid FROM subscriptions WHERE uid=?)',(uid,)):
@@ -243,7 +281,8 @@ def page(db,uid,query):
             key=(r['id'],tid)
             if key not in subscribed:
                 continue
-            cards[key]=card(r,tid,item,subscribed[key],linked[0] if linked else None,key in seen)
+            cards[key]=card(r,tid,item,subscribed[key],linked[0] if linked else None,key in seen,
+                            starts.get(key,set()) if key in automatic else None)
             cards[key]['automatic']=key in automatic
     rows=db.execute('''SELECT * FROM chronicle WHERE uid=? AND id<?
                        AND (?='all' OR viewed IS NULL) ORDER BY id DESC LIMIT 51''',

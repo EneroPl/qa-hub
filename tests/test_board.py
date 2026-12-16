@@ -200,7 +200,8 @@ class ReleaseTests(unittest.TestCase):
         save()
         self.client.request(endpoint,None,401)
         self.client.request(endpoint,None,404,auth)
-        args=dict(stamp=self.client.request(task)['requestStamp'],bugs=['903'],context=True)
+        args=dict(stamp=self.client.request(task)['requestStamp'],bugs=['903'],context=True,device='ios')
+        self.client.request(handoff,dict(args,device='unknown'),422)
         self.client.request(handoff,args,403,auth)
         self.client.request(handoff,dict(args,bugs=['902']),409)
         self.client.request(handoff,dict(args,bugs=['903','903']),422)
@@ -217,6 +218,7 @@ class ReleaseTests(unittest.TestCase):
             with patch.object(taskcontext,'_get') as get:
                 result=self.client.request(endpoint,None,200,dict(auth,QUERY_STRING='tag=v2.10.0'))
                 self.assertEqual(result['bugs'],[dict(id='903',status='В ретест',description='Updated',title='Bug: A')])
+                self.assertEqual(result['device'],'ios')
                 self.assertTrue(result['contextAvailable'])
                 self.client.request(endpoint+'/context',None,404,other)
                 get.assert_not_called()
@@ -234,6 +236,27 @@ class ReleaseTests(unittest.TestCase):
         with storage.database() as db:
             db.execute("UPDATE releases SET items='{}' WHERE id=800")
         self.client.request(endpoint,None,404,auth)
+
+    def test_custom_selection_all_statuses_and_namespaces(self):
+        from app import kitresume
+        self.load()
+        sample=dict(name='Task',status='Разработка',updated=1,treeLoaded=True,checklist=[
+            dict(id=88,name='Bug: Checklist',done=False)],subtasks=[
+            dict(id=88,name='Bug: Closed',done=True,status='Выполненная'),
+            dict(id=89,name='Bug: Review',done=False,status='На ревью')])
+        with storage.database() as db:
+            db.execute('UPDATE releases SET items=? WHERE id=800',(json.dumps({'901':sample}),))
+        path='/api/board/800/901'
+        view=self.client.request(path)
+        args=dict(stamp=view['requestStamp'],bugs=['88','pf-item-88','89'],context=False)
+        self.assertFalse(self.client.request(path+'/test-request',args)['changed'])
+        self.client.request(path+'/test-request',dict(args,bugs=['qa-99-1']),409)
+        view['tasks'][0]['issues']=[dict(key='14-2',title='QA')]
+        self.assertIn('qa-14-2',kitresume.eligible(view['tasks'][0]))
+        sample['subtasks'][1]['status']='В работе'
+        with storage.database() as db:
+            db.execute('UPDATE releases SET items=? WHERE id=800',(json.dumps({'901':sample}),))
+        self.assertTrue(self.client.request(path+'/test-request',args)['changed'])
 
     def test_kit_dedup_expiry_and_limits(self):
         from app import taskcontext, kitmaterials

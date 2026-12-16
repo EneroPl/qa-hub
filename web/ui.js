@@ -105,7 +105,7 @@ function login(){
 }
 function shell(tab,content){
   const suffix=tab==='board'&&board?.id?'/'+board.id:'';
-  const entries=[['board','Релизы','/#releases'+suffix],['taskbook','Задачник','/#taskbook'],['settings','Настройки','/#settings']];
+  const entries=[['taskbook','Дашборд','/#taskbook'],['board','Релизы','/#releases'+suffix],['settings','Настройки','/#settings']];
   app.innerHTML=`<header class="top"><div class="wrap">${brand}<nav aria-label="Разделы">${entries.map(([key,label,url])=>`<a ${key===tab?'aria-current="page"':''} href="${url}">${icon(key)}${label}</a>`).join('')}</nav>
   <button class="user" data-act="profile" aria-label="Профиль · ${esc(me.name)}" aria-expanded="false">${avatar(me.name)}<span class="label">${esc(me.name)}</span>${icon('down')}</button>
   </div></header><main class="wrap">${content}</main>`
@@ -199,11 +199,10 @@ function settings(){
   const profile=`<section class="box stack account-box">
     <h2>Мой профиль</h2>
     <div class="profile">${avatar(me.name)}<div class="account">
-      <h3>${esc(me.name)}</h3><p class="muted">@${esc(me.login)}</p>
+      <h3>${esc(me.name)}</h3><p class="muted">@${esc(me.login)} · ${names[me.role]}</p>
     </div></div>
     ${profileFields()}
     <div class="connection">
-      <p class="muted">Роль</p><p>${names[me.role]}</p>
       <p class="muted">${session.external?'Адрес сервиса':'Локальная копия на этом ПК'}</p>
       <div class="between"><span>${esc(sharedLink('/'))}</span>${button('copy-site','Скопировать адрес','link','small-btn')}</div>
       ${!session.setup&&editable()?`<p class="muted">Доступ Codex к документам</p>
@@ -223,7 +222,7 @@ function settings(){
     ${people.map(p=>memberRow(p)).join('')}
     ${invites.map(p=>memberRow(p,true)).join('')}
   </section>`:'';
-  shell('settings',title('Настройки')+`<div class="columns">${profile}<div class="stack">${planfixSettings()}${team}</div></div>`)
+  shell('settings',`<div class="settings-page">${title('Настройки')}<div class="columns">${profile}${planfixSettings()}${team}</div></div>`)
 }
 function codexDialog(){
   const active=!!session.codexCreated;
@@ -478,7 +477,7 @@ async function route(){
     session=account;me=session.user;
     startLive();
     if(location.pathname==='/'){
-      if(location.hash==='#taskbook')return await taskbookPage(nav);
+      if(!location.hash||location.hash==='#taskbook'||location.hash==='#dashboard')return await taskbookPage(nav);
       const qualityRoute=location.hash.match(/^#(quality|changes)\/([1-9]\d{0,9})(?:\?([^#]*))?$/);
       if(qualityRoute)return await qualityPage(nav,qualityRoute);
       const inbox=location.hash.match(/^#inbox(?:\/([1-9]\d{0,15}))?$/);

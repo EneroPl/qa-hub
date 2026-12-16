@@ -12,13 +12,18 @@ REGISTER = re.compile(r'/api/board/([1-9][0-9]{0,9})/([1-9][0-9]{0,9})/test-requ
 
 
 def eligible(task):
+    # Tasks, checklist items and local QA findings can have the same numeric ID.
     bugs={}
     for bug in task['planfixIssues']:
-        match=re.fullmatch('pf-task-([1-9][0-9]*)',bug['key'])
-        status=' '.join(bug['status'].lower().split())
-        if match and not bug['done'] and status in ('на тест','в ретест'):
-            bugs.setdefault(match[1],dict(id=match[1],title=bug['title'],status=status.capitalize(),
-                                          description=bug.get('description') or ''))
+        match=re.fullmatch('pf-(task|item)-([1-9][0-9]*)',bug['key'])
+        if not match:
+            continue
+        key=match[2] if match[1]=='task' else bug['key']
+        status=' '.join((bug.get('status') or '').split())
+        bugs.setdefault(key,dict(id=key,title=bug['title'],status=status,done=bool(bug.get('done')),
+                                 description=bug.get('description') or ''))
+    for issue in task.get('issues',[]):
+        bugs['qa-'+issue['key']]=issue
     return bugs
 
 
@@ -30,6 +35,9 @@ def stamp(view):
 
 def register(db,uid,rid,tid,args):
     ids=args.get('bugs')
+    device=args.get('device','all')
+    if device not in ('all','pc','android','ios'):
+        raise Problem('Неизвестный тип устройства.',422)
     if (not isinstance(ids,list) or not ids or not all(isinstance(key,str) for key in ids)
             or len(set(ids))!=len(ids) or type(args.get('context')) is not bool):
         raise Problem('Выберите баги для тестирования.',422)
@@ -38,9 +46,10 @@ def register(db,uid,rid,tid,args):
         return dict(changed=True)
     if not set(ids)<=eligible(view['tasks'][0]).keys():
         raise Problem('Баг недоступен для проверки.',409)
-    db.execute('''INSERT INTO kit_requests(uid,rid,task,tag,bugs,context) VALUES(?,?,?,?,?,?)
+    db.execute('''INSERT INTO kit_requests(uid,rid,task,tag,bugs,context,device) VALUES(?,?,?,?,?,?,?)
                   ON CONFLICT(uid,rid,task) DO UPDATE SET tag=excluded.tag, bugs=excluded.bugs,
-                  context=excluded.context''',(uid,rid,tid,view['tag'],json.dumps(ids),args['context']))
+                  context=excluded.context,device=excluded.device''',
+               (uid,rid,tid,view['tag'],json.dumps(ids),args['context'],device))
     return dict(changed=False)
 
 
@@ -65,9 +74,13 @@ def resume(request,db,uid,tid,context):
     if view['error'] or not task['treeLoaded']:
         raise Problem('Последняя сверка не завершена. Обновите данные задачи в QA Hub.',409)
     current=eligible(task)
-    bugs=[current[key] for key in json.loads(row['bugs']) if key in current and current[key]['status']=='В ретест']
+    bugs=[]
+    for key in json.loads(row['bugs']):
+        bug=current.get(key)
+        if key.isdecimal() and bug and not bug['done'] and bug['status'].lower()=='в ретест':
+            bugs.append(dict(id=key,status='В ретест',title=bug['title'],description=bug['description']))
     result=dict(task=tid,rid=row['rid'],tag=row['tag'],title=task['name'],synced=view['synced'],
-                bugs=bugs,contextAvailable=bool(bugs and row['context']),report=None)
+                bugs=bugs,contextAvailable=bool(bugs and row['context']),report=None,device=row['device'])
     if task.get('report'):
         result['report']={k:task['report'].get(k) for k in ('version','rev','verdict')}
     if not context:
