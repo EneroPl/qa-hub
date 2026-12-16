@@ -28,8 +28,9 @@ function watchSnapshot(nav,rid,seq,errorText){
 
 function scheduleLabel(r){
   if(!session.connected||r.automatic===undefined)return '';
-  const tip=r.automatic?'Статусы и баги каждые 5 минут. Полная сверка раз в час.':'Обновите релиз вручную на доске. Если он снова активен в Planfix, автообновление возобновится.';
-  return `<span class="schedule" title="${tip}">${icon(r.automatic?'sync':'pause')}${r.automatic?'Каждые 5 мин':'Только вручную'}</span>`
+  const minutes=session.releaseIntervalMinutes||15;
+  const tip=r.automatic?`Статусы и баги каждые ${minutes} минут. Полная сверка раз в час.`:'Обновите релиз вручную на доске. Если он снова активен в Planfix, автообновление возобновится.';
+  return `<span class="schedule" title="${tip}">${icon(r.automatic?'sync':'pause')}${r.automatic?'Каждые '+minutes+' мин':'Только вручную'}</span>`
 }
 
 const activityNames={release:'Статус релиза',added:'Задача добавлена',removed:'Задача исключена',

@@ -211,7 +211,7 @@ async function run() {
     await visit('/#settings','.profile');
     await page.locator('button[data-section=connections]').click();
     await check('integrations',[320,360,600,768,1366]);
-    assert.deepEqual(await page.locator('.planfix .schedule').allTextContents(),['Каждые 5 мин','Только вручную']);
+    assert.deepEqual(await page.locator('.planfix .schedule').allTextContents(),['Каждые 15 мин','Только вручную']);
     const bug={key:'1-1',title:'Ошибка в выборе способа доставки',code:'QA-001',severity:'Major'};
     const entry={id:'100001',name:report.title,status:'Разработка',updated:Date.now()/1000,issues:[bug],checks:[],report,readiness:'untested',total:0,completed:0,checklist:[]};
     const pfBug={key:'pf-task-46',title:'Bug: Документ',code:'№46',status:'В работе',done:false};

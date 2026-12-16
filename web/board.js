@@ -33,7 +33,7 @@ function planfixSettings(){
   const failed=items.some(i=>i.error)||session.sync?.error;
   return `<section class="box stack planfix">
     <div class="between wrapline"><h2>Planfix</h2><span class="pill ${!session.connected?'':failed?'fix':'ok'}">${!session.connected?'Не настроен':failed?'Ошибка обновления':items.length?'Подключён':'Настроен'}</span></div>
-    <p>${session.connected?'Только чтение. Обновление каждые 5 минут, полная сверка раз в час. Архив и завершённые релизы обновляются вручную.':'Для подключения администратору нужно указать домен и токен на сервере.'}</p>
+    <p>${session.connected?'Только чтение. Обновление каждые '+(session.releaseIntervalMinutes||15)+' минут, полная сверка раз в час. Архив и завершённые релизы обновляются вручную.':'Для подключения администратору нужно указать домен и токен на сервере.'}</p>
     ${items.map(r=>`<div><div class="between wrapline"><a href="#releases/${r.id}">${esc(r.tag)} · №${r.id}</a><span class="muted">${when(r.synced)}</span></div>
       <div class="row wrapline muted">${esc(r.status)} ${scheduleLabel(r)}</div>${r.error?`<p class="error">${esc(r.error)}</p>`:''}</div>`).join('')}
     ${missingSources()}

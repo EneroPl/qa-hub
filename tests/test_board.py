@@ -169,7 +169,7 @@ class ReleaseTests(unittest.TestCase):
                 db.execute('INSERT INTO codex_keys VALUES(1,?,0)',(server.uid_key(token),))
             self.client.request(api,None,404,auth)
             self.client.request(api+'/IMG-02',None,404,auth)
-            follows.tick()
+            follows.cleanup_tick()
         self.assertEqual(list(root.iterdir()),[])
         with storage.database() as db:
             self.assertFalse(db.execute('SELECT 1 FROM kit_images').fetchone())

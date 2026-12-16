@@ -12,7 +12,7 @@ def main():
     check_origin()
     planfix.start()
     planfix.start_scheduler()
-    follows.start()
+    follows.start_cleanup()
     live.start()
     print('Yourgood QA', ORIGIN, flush=True)
     serve(app, host='127.0.0.1', port=PORT, threads=3, max_request_body_size=65*1024*1024,

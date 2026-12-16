@@ -162,7 +162,18 @@ class QualityTests(unittest.TestCase):
             self.assertTrue(all(c.kwargs['fast'] for c in run.call_args_list))
             planfix._run([800],None,automatic=True)
             self.assertEqual(run.call_count,3)
-            with patch.object(planfix.time,'time',return_value=planfix.time.time()+300):
+            self.assertEqual(self.c.request('/api/me')['releaseIntervalMinutes'],15)
+            with storage.database() as db:
+                started=db.execute('SELECT auto_started FROM monitoring WHERE rid=800').fetchone()[0]
+            for elapsed in (300,899):
+                with patch.object(planfix.time,'time',return_value=started+elapsed),patch.object(planfix,'_begin') as launch:
+                    planfix.tick()
+                    launch.assert_not_called()
+                    planfix._run([800],None,automatic=True)
+                    self.assertEqual(run.call_count,3)
+            with patch.object(planfix.time,'time',return_value=started+900),patch.object(planfix,'_begin') as launch:
+                planfix.tick()
+                launch.assert_called_once()
                 planfix._run([800],None,automatic=True)
                 self.assertEqual(run.call_count,4)
             with patch.object(planfix.time,'time',return_value=planfix.time.time()+3600):

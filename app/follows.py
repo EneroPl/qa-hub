@@ -118,26 +118,25 @@ def reconcile(db,*,uid=None,release=None,items=None):
     db.executemany('DELETE FROM subscriptions WHERE uid=? AND rid=? AND task=?',existing-keep)
 
 
-def tick():
-    """One local scan per minute even while deployment slots overlap. No network I/O."""
+def cleanup_tick():
+    """Only expire temporary files here. Release writes reconcile their own subscriptions."""
     with database() as db:
         db.execute('BEGIN IMMEDIATE')
         now=int(time.time())
         if db.execute('''INSERT INTO taskbook_schedule VALUES(1,?)
                          ON CONFLICT(singleton) DO UPDATE SET checked=excluded.checked
                          WHERE checked/60 < excluded.checked/60''',(now,)).rowcount:
-            reconcile(db)
             from . import media, kitmaterials
             media.cleanup(db)
             kitmaterials.cleanup(db)
 
 
-def start():
+def start_cleanup():
     def loop():
         while True:
             try:
-                tick()
+                cleanup_tick()
             except Exception:
-                log.exception('Could not reconcile Planfix subscriptions')
+                log.exception('Could not expire temporary media')
             time.sleep(60-time.time()%60)
-    threading.Thread(target=loop,name='taskbook-minute',daemon=True).start()
+    threading.Thread(target=loop,name='media-cleanup',daemon=True).start()

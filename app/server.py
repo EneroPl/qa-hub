@@ -641,7 +641,7 @@ class Request:
                     devices=[dict(d) for d in db.execute(
                         'SELECT id,code,created FROM codex_devices WHERE uid=? ORDER BY id DESC',(user['id'],))]
                     return self.respond(dict(user=public_user(user),setup=local_setup,external=bool(EXTERNAL),
-                                             codexDevices=devices,
+                                             codexDevices=devices,releaseIntervalMinutes=planfix.INTERVAL//60,
                                              inboxCount=inbox.pending(db,user,count=True),
                                              unread=taskbook.unread(db,user['id']),
                                              autoFollow=follows.profile(db,user['id']),

@@ -63,7 +63,7 @@ _book_results = {}
 _lock = threading.Lock()
 _last = 0.0
 _batch = threading.local()
-INTERVAL = 300
+INTERVAL = 15 * 60
 FULL_INTERVAL = 3600
 log = logging.getLogger('ygqa')
 
@@ -447,6 +447,15 @@ def _update(**values):
         _job.update(values)
 
 
+@contextmanager
+def publish_snapshot():
+    # observe() reconciles subscriptions and the chronicle inside this same transaction.
+    from . import live
+    with database() as db:
+        yield db
+    live.release_committed()
+
+
 @connection_batch()
 def snapshot(rid, task=None, fast=False, *, automatic=False, release_data=None):
     from .quality import observe
@@ -457,7 +466,7 @@ def snapshot(rid, task=None, fast=False, *, automatic=False, release_data=None):
         if task not in items:
             raise Problem('Задачи нет в этом релизе.',404)
         items[task] = track_return(items[task], task_details(task))
-        with database() as db:
+        with publish_snapshot() as db:
             db.execute('UPDATE releases SET items=? WHERE id=? AND items=?',
                        (json.dumps(items,ensure_ascii=False),rid,row['items']))
             if not db.execute('SELECT changes()').fetchone()[0]:
@@ -480,7 +489,7 @@ def snapshot(rid, task=None, fast=False, *, automatic=False, release_data=None):
         items[key] = task_details(key,headers.get(key),previous.get(key) if fast else None)
         _update(done=len(items))
     # Publish all fields in a single transaction. Never lose a working snapshot on failure.
-    with database() as db:
+    with publish_snapshot() as db:
         db.execute('BEGIN IMMEDIATE')
         latest=db.execute('SELECT * FROM releases WHERE id=?',(rid,)).fetchone()
         if (latest is None)!=(row is None) or (row and latest['items']!=row['items']):
@@ -660,7 +669,7 @@ def _refresh_selection(rid,keys,advance):
         advance(index)
     # Keep the full release sync timestamp. A task-only refresh never claims the
     # remaining tasks have been checked or clears an earlier release-wide error.
-    with database() as db:
+    with publish_snapshot() as db:
         if not db.execute('''UPDATE releases SET items=?,status=?
                              WHERE id=? AND items=? AND tag=? AND status=?''',
                           (json.dumps(items,ensure_ascii=False),status,rid,row['items'],tag,row['status'])).rowcount:

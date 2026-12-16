@@ -47,12 +47,35 @@ def authenticate(ws,request):
     ws.session_key=key
 
 
+# Planfix writes on a worker thread. Notify the local event loop only after commit.
+_listeners=set()
+_guard=threading.Lock()
+FALLBACK_SECONDS=2
+
+
+def release_committed():
+    with _guard:
+        for loop,event in _listeners:
+            loop.call_soon_threadsafe(event.set)
+
+
 async def push(ws):
-    # Each connection observes committed SQLite changes only. No blocked HTTP workers,
-    # no unbounded queue and no persistent transaction while waiting for a client.
     from websockets.exceptions import ConnectionClosed
+    try:
+        await stream(ws)
+    except ConnectionClosed:
+        pass
+
+
+async def stream(ws):
     previous=version=None
     expires=0
+    changed=asyncio.Event()
+    listener=(asyncio.get_running_loop(),changed)
+    with _guard:
+        _listeners.add(listener)
+    incoming=asyncio.create_task(ws.recv())
+    wake=asyncio.create_task(changed.wait())
     try:
         with storage.database() as db:
             while True:
@@ -74,14 +97,22 @@ async def push(ws):
                         await ws.send(json.dumps(dict(snapshot,uid=row['uid'],added=sorted(after-before),
                                                        removed=sorted(before-after))))
                         previous=snapshot
-                try:
-                    await asyncio.wait_for(ws.recv(),timeout=2)
+                # A timeout also covers manual subscriptions, sign-outs and other deploy slots.
+                done,_=await asyncio.wait((incoming,wake),timeout=FALLBACK_SECONDS,
+                                          return_when=asyncio.FIRST_COMPLETED)
+                if incoming in done:
+                    incoming.result()
                     await ws.close(1008,'Read only')
                     return
-                except TimeoutError:
-                    pass
-    except ConnectionClosed:
-        pass
+                if wake in done:
+                    changed.clear()
+                    wake=asyncio.create_task(changed.wait())
+    finally:
+        with _guard:
+            _listeners.discard(listener)
+        for job in (incoming,wake):
+            job.cancel()
+        await asyncio.gather(incoming,wake,return_exceptions=True)
 
 
 async def run():

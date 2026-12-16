@@ -427,29 +427,68 @@ class TaskbookTests(unittest.TestCase):
         self.sync('Архив')
         self.assertFalse(self.notices())
 
-    def test_minute_job_uses_committed_snapshot_only(self):
-        from app import follows
+    def test_live_assignment_after_commit_without_minute_scan(self):
+        import asyncio
+        from unittest.mock import AsyncMock
+        from app import follows,live
         self.user.request('/api/planfix/accounts',dict(id=1,employee='user:55'))
         self.user.request('/api/profile',dict(name='QA',autoSubscribe=True,employee='user:55'))
         self.task['subtasks'].append(self.test)
         self.task['assignments']={'601':dict(id='user:55',name='Someone')}
-        def save():
-            with storage.database() as db:
-                db.execute('UPDATE releases SET items=? WHERE id=800',(json.dumps(self.members),))
-        save()
-        with patch.object(planfix,'fetch',side_effect=AssertionError('Unexpected HTTP')), \
-             patch.object(follows.time,'time',side_effect=None,return_value=120) as now:
-            follows.tick()
-            self.assertTrue(self.user.request(BOOK)['tasks'][0]['automatic'])
-            self.assertEqual([n['kind'] for n in self.notices()],['added'])
-            self.task['assignments']['601']=None
-            save()
-            now.return_value=179
-            follows.tick()
-            self.assertEqual(len(self.user.request(BOOK)['tasks']),1)
-            now.return_value=180
-            follows.tick()
-            self.assertFalse(self.user.request(BOOK)['tasks'])
+        with storage.database() as db:
+            db.execute('INSERT INTO sessions VALUES(?,?,?)',('demo',1,int(time.time())+3600))
+
+        async def exercise():
+            inbox=asyncio.Queue()
+            ws=AsyncMock()
+            ws.session_key='demo'
+            ws.recv.side_effect=asyncio.Event().wait
+            ws.send.side_effect=inbox.put
+            connection=asyncio.create_task(live.stream(ws))
+            async def receive():
+                return json.loads(await asyncio.wait_for(inbox.get(),timeout=3))
+            try:
+                self.assertFalse((await receive())['keys'])
+                with patch.object(follows,'reconcile') as run:
+                    follows.cleanup_tick()
+                    run.assert_not_called()
+                await asyncio.to_thread(self.sync)
+                first=await receive()
+                self.assertEqual(first['added'],['800/901'])
+                self.assertEqual(first['unread'],1)
+                self.assertEqual([n['kind'] for n in self.notices()],['added'])
+                self.test['status']='В ретест'
+                await asyncio.to_thread(self.sync,single='901')
+                second=await receive()
+                self.assertEqual(second['unread'],2)
+                self.assertFalse(second['added'])
+                self.assertNotEqual(second['versions'],first['versions'])
+                self.task['assignments']['601']=None
+                await asyncio.to_thread(self.sync)
+                final=await receive()
+                self.assertEqual(final['removed'],['800/901'])
+                self.assertFalse(final['keys'])
+                self.assertEqual(final['unread'],0)
+                self.assertTrue(inbox.empty())
+            finally:
+                connection.cancel()
+                await asyncio.gather(connection,return_exceptions=True)
+        with patch.object(live,'FALLBACK_SECONDS',120):
+            asyncio.run(exercise())
+        self.assertFalse(live._listeners)
+
+    def test_failed_release_write_does_not_signal_dashboard(self):
+        from app import live
+        self.user.request(SUB,ON)
+        with storage.database() as db:
+            before=live.state(db,1)
+        with patch.object(live,'release_committed') as signal:
+            with patch.object(taskbook,'observe',side_effect=RuntimeError('abort snapshot')):
+                with self.assertRaises(RuntimeError):
+                    self.sync('Архив')
+            signal.assert_not_called()
+        with storage.database() as db:
+            self.assertEqual(live.state(db,1),before)
 
     def test_assignment_mapping_is_strict_and_private(self):
         person=dict(id='user:55',name='QA')
