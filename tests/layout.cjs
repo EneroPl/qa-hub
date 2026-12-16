@@ -44,6 +44,14 @@ async function run() {
           const result = [];
           const right = document.documentElement.clientWidth;
           if(document.documentElement.scrollWidth>right+1) result.push('page');
+          const folded=[...document.querySelectorAll('.lane.folded')];
+          if(folded.length){
+            const sizes=folded.map(l=>l.getBoundingClientRect());
+            if(new Set(sizes.map(s=>s.height)).size!==1)result.push('unequal folded heights');
+            if(innerWidth>900&&sizes.some(s=>s.width>32))result.push('wide folded lane');
+            if(innerWidth<=900&&sizes.some(s=>s.height>42))result.push('tall folded row');
+            if(folded.some(l=>l.scrollWidth>l.clientWidth+1||l.scrollHeight>l.clientHeight+1))result.push('folded overflow');
+          }
           for(const el of document.querySelectorAll('header,nav,nav a,.columns,.stack,.box,.profile,.userline,.panel,.tools,.btn,.trail,dialog,.history,.case,.menu,.reports tr,.account')) {
             if(!el.getClientRects().length) continue;
             const box = el.getBoundingClientRect();
@@ -127,7 +135,7 @@ async function run() {
     await visit('/reports/100001','.viewer');
     await check('viewer');
     data.me.user=owner;
-    data.me.releases=[{id:22,tag:'v3.34.0',synced:Date.now()/1000}];
+    data.me.releases=[{id:22,tag:'v3.34.0',synced:Date.now()/1000},{id:21,tag:'v3.33.0',synced:Date.now()/1000}];
     data.me.connected=true;
     data.me.planfix='https://example.planfix.ru';
     const bug={key:'1-1',title:'Ошибка в выборе способа доставки',code:'QA-001',severity:'Major'};
@@ -139,13 +147,73 @@ async function run() {
         {id:45,name:'Тестирование '+ 'Я'.repeat(80),done:true,status:'Выполненная',nested:1,nestedDone:0,
          children:[{...pfBug,id:46,name:pfBug.title,bug:true}]}]};
     const board={...data.me.releases[0],status:'В работе',tasks:[entry,returned,{...entry,id:'100002',name:'Я'.repeat(80),status:'Очередь разработки',readiness:'ready',total:1,completed:1,report:null,issues:[]}]};
+    board.columns={tasks:['Разработка','Очередь разработки','Выполненная','Архив','Согласование'],bugs:['В работе','Завершенная']};
     data['board/22']=board;
+    data['board/21']={...board,...data.me.releases[1],tasks:[{...entry,status:'Архив',issues:[],report:null,
+      planfixIssues:[{...pfBug,status:'Завершенная',done:true}]}]};
     data['board/22/100001']={...board,tasks:[entry]};
     data['board/22/100003']={...board,tasks:[returned]};
     await visit('/','.lanes');
     await check('board');
     assert.equal(await page.locator('.ticket button,[draggable=true]').count(),0);
     assert.equal(await page.locator('.ring b').innerText(),'33,3%');
+    const labels=()=>page.locator('.lane-label').allTextContents();
+    const changeRelease=async id=>{
+      await page.locator('#release-picker').selectOption(String(id));
+      await page.locator('.segmented [aria-current][href$="/'+id+'"]').waitFor()
+    };
+    const taskLabels=await labels();
+    assert.ok(taskLabels.includes('Согласование'));
+    await page.setViewportSize({width:1366,height:850});
+    const lanes=page.locator('.lanes');
+    const readLeft=()=>lanes.evaluate(el=>el.scrollLeft);
+    const drag=async (target,distance)=>{
+      const bounds=await target.boundingBox();
+      const x=bounds.x+bounds.width/2,y=bounds.y+bounds.height/2;
+      await page.mouse.move(x,y);
+      await page.mouse.down();
+      await page.mouse.move(x+distance,y+2,{steps:10});
+      await page.mouse.up()
+    };
+    assert.ok(await lanes.evaluate(el=>el.scrollWidth>el.clientWidth));
+    const devCard=page.locator('.ticket[data-task="100001"] strong');
+    await drag(devCard,-260);
+    assert.ok(await readLeft()>=250);
+    assert.equal(await page.locator('.task-detail').count(),0);
+    const devToggle=page.locator('[data-lane="Разработка"] .lane-toggle');
+    await drag(devToggle,260);
+    assert.equal(await readLeft(),0);
+    assert.equal(await devToggle.getAttribute('aria-expanded'),'true');
+    const initialWidth=(await devToggle.locator('..').boundingBox()).width;
+    const arch=page.locator('[data-lane="Архив"]');
+    const toggle=arch.locator('.lane-toggle');
+    assert.equal(await toggle.locator('b').innerText(),'0');
+    await toggle.click();
+    assert.equal(await toggle.getAttribute('aria-expanded'),'false');
+    await changeRelease(21);
+    assert.deepEqual(await labels(),taskLabels);
+    assert.equal(await toggle.locator('b').innerText(),'1');
+    assert.equal(await arch.locator('.ticket').isVisible(),false);
+    await page.reload();
+    await page.locator('[data-lane="Архив"].folded').waitFor();
+    await toggle.press('Enter');
+    assert.equal(await arch.locator('.ticket').isVisible(),true);
+    await page.locator('[data-act=qa-fold-empty]').click();
+    assert.equal(await page.locator('.lane.folded').count(),taskLabels.length-1);
+    assert.equal((await arch.locator('h3').boundingBox()).width,initialWidth);
+    assert.equal(await lanes.evaluate(el=>el.scrollWidth),await lanes.evaluate(el=>el.clientWidth));
+    await check('folded');
+    await page.locator('[data-act=qa-unfold]').click();
+    assert.equal(await page.locator('.lane.folded').count(),0);
+    await page.locator('#query').fill('не существующая карточка');
+    assert.deepEqual(await labels(),taskLabels);
+    assert.equal(await page.locator('.lane-empty').count(),taskLabels.length);
+    await page.locator('#group-by').selectOption('readiness');
+    const readinessLabels=await labels();
+    assert.equal(readinessLabels.length,6);
+    await changeRelease(22);
+    assert.deepEqual(await labels(),readinessLabels);
+    await page.locator('#group-by').selectOption('status');
     await page.locator('.m-pending').click();
     assert.equal(await page.locator('.ticket').count(),1);
     await page.locator('.ticket .reopened').click();
@@ -159,11 +227,29 @@ async function run() {
     await page.locator('#group-by').selectOption('verdict');
     await page.locator('.lane h3').getByText('На доработку').waitFor();
     await page.locator('.m-open').click();
+    await page.locator('.ticket[data-issue="pf-task-46"]').waitFor();
+    const bugLabels=await labels();
+    assert.deepEqual(bugLabels,['Очередь','В работе','На паузе','На ревью','Выполненная','Завершенная']);
+    await changeRelease(21);
+    assert.deepEqual(await labels(),bugLabels);
+    await page.locator('.m-open').click();
+    assert.equal(await page.locator('.lane-empty').count(),bugLabels.length);
+    await changeRelease(22);
     await page.locator('.ticket[data-issue="pf-task-46"] a').click();
     await page.locator('#focus-check').waitFor();
     assert.equal(await page.locator('#focus-check a').getAttribute('href'),'https://example.planfix.ru/task/46');
     await page.locator('.go-back').click();
     await page.locator('.segmented a[href="#bugs/22"]').click();
+    await page.locator('[data-lane="Major"]').waitFor();
+    const severityLabels=await labels();
+    await changeRelease(21);
+    assert.deepEqual(await labels(),severityLabels);
+    assert.equal(await page.locator('.lane-empty').count(),severityLabels.length);
+    await changeRelease(22);
+    await page.locator('#group-by').selectOption('parent');
+    assert.equal(await page.locator('.lane').count(),3);
+    assert.equal(await page.locator('.lane-empty').count(),2);
+    await page.locator('#group-by').selectOption('severity');
     await page.locator('.ticket[data-issue="1-1"] a').click();
     await page.locator('#focus-issue[open]').waitFor();
     assert.equal(await page.locator('.test-result a').getAttribute('href'),'/reports/100001/v1/r1');

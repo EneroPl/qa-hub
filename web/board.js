@@ -53,14 +53,19 @@ async function releasePage(nav){
   const data=await api('board/'+rid+(task?'/'+task:''));
   if(nav!==navigation)return;
   planfixMode=mode==='pfbugs';showingBugs=planfixMode||mode==='bugs';board=data;
-  if(boardContext!==(mode||'releases')+rid+':'+me.id){
-    boardContext=(mode||'releases')+rid+':'+me.id;selection='';query='';grouping=mode==='bugs'?'severity':'status'
+  const view=mode||'releases';
+  if(boardContext!==view+rid+':'+me.id){
+    if(!boardContext.startsWith(view)||!boardContext.endsWith(':'+me.id))grouping=mode==='bugs'?'severity':'status';
+    boardContext=view+rid+':'+me.id;selection='';query=''
   }
   document.title=(task?'№'+task+' · ':'')+board.tag+' · Yourgood QA';
   if(task)taskPage(board.tasks[0]);else drawBoard();
   watchRefresh(session.sync)
 }
 const readinessLabels={untested:'Не тестировалась',pending:'Нет выполненных',partial:'Частично выполнена',reopened:'Возвращена в работу',ready:'Готова',unknown:'Нет данных'};
+const taskStages=['Проектирование','Очередь разработки','Разработка','Релиз','Архив'];
+const bugStages=['Очередь','В работе','На паузе','На ревью','Выполненная','Завершенная'];
+const severities=['Blocker','Critical','Major','Minor','Trivial'];
 const unfinished=t=>['pending','partial','reopened'].includes(t.readiness);
 function resultLabel(t){
   const value=t.readiness||'unknown';
@@ -113,7 +118,14 @@ function drawBoard(){
       </label>
     </div>
     ${showingBugs?`<p class="board-hint">${planfixMode?'Статусы из чек-листов и подзадач Planfix. Открытые пункты влияют на готовность.':'Находки из отчётов QA. Некоторые могут совпадать с багами Planfix. На готовность влияют только данные Planfix.'}</p>`:''}
-    <div id="filter-tag"></div><div id="kanban"></div>
+    <div class="lane-tools">
+      <div id="filter-tag" role="status"></div>
+      <div class="lane-actions">
+        ${button('qa-fold-empty','Свернуть пустые','fold','text-btn')}
+        ${button('qa-unfold','Развернуть все','unfold','text-btn')}
+      </div>
+    </div>
+    <div id="kanban"></div>
     </div>`);
   $('#release-picker').onchange=e=>location.hash=boardUrl(e.target.value);
   $('#query').value=query;
@@ -124,8 +136,7 @@ function drawBoard(){
   group.onchange()
 }
 
-function taskCards(){
-  const list=board.tasks.flatMap(t=>showingBugs?(planfixMode?pfIssues(t):t.issues).map(item=>({item,t})): [{item:t,t}]);
+function taskCards(list){
   const q=query.trim().toLowerCase().replace(/^№|^#|^.*\/task\//,'');
   return list.filter(({item,t})=>
     (!q||[t.id,t.name,t.status,item.code,item.title,item.status,item.severity,item.priority].join(' ').toLowerCase().includes(q))&&
@@ -133,7 +144,7 @@ function taskCards(){
 }
 function category({t,item}){
   if(grouping==='parent')return '№'+t.id+' · '+t.name;
-  if(grouping==='severity')return item.severity||'Не указана';
+  if(grouping==='severity')return severities.find(s=>s.toLowerCase()===item.severity?.toLowerCase())||item.severity||'Не указана';
   if(grouping==='readiness')return readinessLabels[t.readiness]||'Нет данных';
   if(grouping==='verdict')return t.report?verdicts[t.report.verdict]||'Без вердикта':'Без отчёта';
   return (planfixMode?item.status:t.status)||'Статус не указан'
@@ -141,7 +152,7 @@ function category({t,item}){
 function laneStyle(label){
   if(grouping==='parent')return [0,'review','test'];
   if(grouping==='severity'){
-    const idx=['blocker','critical','major','minor','trivial'].indexOf(label.toLowerCase());
+    const idx=severities.indexOf(label);
     return [idx<0?9:idx,idx<0?'queue':['danger','danger','pause','work','queue'][idx],'bug']
   }
   if(/доработ|ошибк|блокиров|возвращена/i.test(label))return [2,'danger','fix'];
@@ -155,30 +166,136 @@ function laneStyle(label){
   if(/архив/i.test(label))return [9,'queue','archive'];
   return [3,'work','play']
 }
+function laneLabels(){
+  if(grouping==='parent')return board.tasks.map(t=>category({t})).sort((a,b)=>a.localeCompare(b,'ru',{numeric:true}));
+  if(grouping==='readiness')return Object.values(readinessLabels);
+  if(grouping==='verdict')return ['Без отчёта',verdicts.other,verdicts.fix,verdicts.ok];
+  if(grouping==='severity')return [...severities,'Не указана'];
+  const known=planfixMode?board.columns?.bugs:board.columns?.tasks;
+  return [...(planfixMode?bugStages:taskStages),...(known||[])]
+}
+
+// One preference per account, tab and grouping. Task IDs are local to the release.
+const laneMemory=new Map();
+function laneStorageKey(){
+  const tab=planfixMode?'pfbugs':showingBugs?'bugs':'tasks';
+  return `qa.lanes.v1.${me.id}.${tab}.${grouping}${grouping==='parent'?'.'+board.id:''}`
+}
+function foldedLanes(){
+  const key=laneStorageKey();
+  try{
+    const values=JSON.parse(localStorage.getItem(key));
+    if(Array.isArray(values))return new Set(values)
+  }catch{}
+  return laneMemory.get(key)||new Set()
+}
+function setFolded(lane,folded){
+  const toggle=$('.lane-toggle',lane);
+  const action=folded?'Развернуть':'Свернуть';
+  lane.classList.toggle('folded',folded);
+  $('.lane-body',lane).hidden=folded;
+  toggle.setAttribute('aria-expanded',String(!folded));
+  toggle.title=action+' столбец «'+$('.lane-label',lane).textContent+'»'
+}
+function updateLaneTools(){
+  const empty=$('#kanban .lane.vacant:not(.folded)'),folded=$('#kanban .lane.folded');
+  $('[data-act=qa-fold-empty]').disabled=!empty;
+  $('[data-act=qa-unfold]').disabled=!folded;
+  const lanes=$('#kanban .lanes');
+  lanes.classList.toggle('pannable',lanes.scrollWidth>lanes.clientWidth)
+}
+window.addEventListener('resize',()=>{if($('#kanban .lanes'))updateLaneTools()});
+
+function enableLanePan(lanes){
+  let drag=null, suppressClick=false;
+  lanes.addEventListener('pointerdown',e=>{
+    suppressClick=false;
+    if(e.pointerType!=='mouse'||e.button!==0||!lanes.classList.contains('pannable'))return;
+    // Leave the board and column scrollbars to the browser.
+    if(e.clientY>=lanes.getBoundingClientRect().top+lanes.clientHeight)return;
+    const body=e.target.closest('.lane-body');
+    if(body&&e.clientX>=body.getBoundingClientRect().left+body.clientWidth)return;
+    drag={id:e.pointerId,x:e.clientX,y:e.clientY,left:lanes.scrollLeft,active:false};
+    e.target.setPointerCapture(e.pointerId)
+  });
+  lanes.addEventListener('pointermove',e=>{
+    if(!drag||e.pointerId!==drag.id)return;
+    const dx=e.clientX-drag.x;
+    if(!drag.active){
+      if(Math.abs(dx)<6||Math.abs(dx)<Math.abs(e.clientY-drag.y))return;
+      drag.active=true;
+      lanes.classList.add('panning')
+    }
+    lanes.scrollLeft=drag.left-dx;
+    e.preventDefault()
+  });
+  function end(e){
+    if(!drag||e.pointerId!==drag.id)return;
+    suppressClick=drag.active;
+    drag=null;
+    lanes.classList.remove('panning')
+  }
+  lanes.addEventListener('pointerup',end);
+  lanes.addEventListener('pointercancel',end);
+  lanes.addEventListener('lostpointercapture',end);
+  lanes.addEventListener('click',e=>{
+    if(suppressClick&&e.detail){
+      suppressClick=false;
+      e.preventDefault();
+      e.stopPropagation()
+    }
+  },true)
+}
+function changeLanes(action,button){
+  const selected=button.closest('.lane'),key=laneStorageKey(),values=foldedLanes();
+  for(const lane of document.querySelectorAll('#kanban .lane')){
+    if(action==='qa-toggle'&&lane!==selected)continue;
+    if(action==='qa-fold-empty'&&!lane.classList.contains('vacant'))continue;
+    const fold=action==='qa-fold-empty'||(action==='qa-toggle'&&!lane.classList.contains('folded'));
+    setFolded(lane,fold);
+    if(fold)values.add(lane.dataset.lane);else values.delete(lane.dataset.lane)
+  }
+  if(action==='qa-unfold')values.clear();
+  laneMemory.set(key,values);
+  try{localStorage.setItem(key,JSON.stringify([...values]))}catch{}
+  updateLaneTools();
+  if(selected)button.scrollIntoView({block:'nearest',inline:'nearest'})
+}
 function drawCards(){
-  const items=taskCards();
+  const list=board.tasks.flatMap(t=>showingBugs?(planfixMode?pfIssues(t):t.issues).map(item=>({item,t})): [{item:t,t}]);
+  const items=taskCards(list);
   const filters={ready:'Готовы',pending:'Не завершены',untested:'Без тестов',open:'Открытые баги Planfix'};
   $('#filter-tag').innerHTML=selection||query?`<div class="row filtered">${selection?esc(filters[selection])+' · ':''}Найдено ${items.length} ${button('qa-reset','Сбросить','close','text-btn')}</div>`:'';
+  if(!query&&planfixMode&&!items.length){
+    const message=board.tasks.some(t=>t.readiness==='unknown')?'Обновите данные Planfix':selection==='open'&&list.length?'Все баги закрыты':'В Planfix нет отмеченных багов';
+    $('#filter-tag').innerHTML=`<div class="row filtered">${message} ${selection?button('qa-reset','Сбросить','close','text-btn'):''}</div>`
+  }
   for(const b of document.querySelectorAll('.metric'))b.setAttribute('aria-pressed',b.dataset.key===selection);
   const el=$('#kanban');
-  if(!items.length){
-    const empty=planfixMode?(board.tasks.some(t=>t.readiness==='unknown')?'Обновите данные Planfix':selection==='open'?'Все баги закрыты':'В Planfix нет отмеченных багов'):showingBugs?'В отчётах нет багов по задачам':'В релизе пока нет задач';
-    el.innerHTML=`<div class="empty panel">${icon(showingBugs?'bug':'search')}<h3>${query||(selection&&selection!=='open')?'Нет совпадений':empty}</h3>${showingBugs?`<a href="${boardUrl(board.id,false)}">Вернуться к задачам</a>`:''}</div>`;
-    return
-  }
-  const groups=new Map();
-  for(const entry of items){
+  const groups=new Map(laneLabels().map(label=>[label,[]]));
+  for(const entry of list){
     const label=category(entry);
-    if(!groups.has(label))groups.set(label,[]);
-    groups.get(label).push(entry)
+    if(!groups.has(label))groups.set(label,[])
   }
-  const sorted=[...groups].sort(([a],[b])=>laneStyle(a)[0]-laneStyle(b)[0]||a.localeCompare(b,'ru',{numeric:true}));
-  el.innerHTML=`<div class="lanes cols-${Math.min(sorted.length,5)}">${sorted.map(([label,group])=>{
+  for(const entry of items)groups.get(category(entry)).push(entry);
+  const sorted=[...groups];
+  if(grouping==='status')sorted.sort(([a],[b])=>laneStyle(a)[0]-laneStyle(b)[0]||a.localeCompare(b,'ru',{numeric:true}));
+  const empty=query||selection?'Нет совпадений':showingBugs?'Нет багов':'Нет задач';
+  const folded=foldedLanes();
+  el.innerHTML=`<div class="lanes" role="region" aria-label="Столбцы доски">${sorted.map(([label,group],index)=>{
     const [,tone,symbol]=laneStyle(label);
     if(!showingBugs)group.sort((a,b)=>Number(!!b.t.report)-Number(!!a.t.report));
-    return `<section class="lane ${tone}"><h3>${icon(symbol)}<span>${esc(label)}</span><b>${group.length}</b></h3>
-      <div class="lane-body">${group.map(card).join('')}</div></section>`
-  }).join('')}</div>`
+    const key=grouping==='parent'?label.split(' ')[0]:label;
+    return `<section data-lane="${esc(key)}" class="lane ${tone}${group.length?'':' vacant'}">
+      <h3><button type="button" class="lane-toggle" data-act="qa-toggle" aria-controls="lane-${index}">
+        ${icon(symbol)}<span class="lane-label">${esc(label)}</span><b>${group.length}</b>${icon('collapse')}
+      </button></h3>
+      <div id="lane-${index}" class="lane-body">${group.length?group.map(card).join(''):`<div class="lane-empty">${empty}</div>`}</div>
+      </section>`
+  }).join('')}</div>${sorted.length?'':'<p class="muted">В релизе пока нет задач</p>'}`;
+  for(const lane of el.querySelectorAll('.lane'))setFolded(lane,folded.has(lane.dataset.lane));
+  enableLanePan($('.lanes',el));
+  updateLaneTools()
 }
 function card({t,item}){
   const bug=!!item.key, r=t.report, count=t.issues.length;
@@ -232,6 +349,9 @@ async function boardSubmit(form,values){
 }
 async function boardAction(b){
   switch(b.dataset.act){
+    case 'qa-toggle':
+    case 'qa-fold-empty':
+    case 'qa-unfold':return changeLanes(b.dataset.act,b);
     case 'qa-copy':{
       const base=session.linkBase?session.linkBase+'/':location.origin+'/';
       const url=base+boardUrl(board.id,false)+'/'+board.tasks[0].id;

@@ -2,6 +2,9 @@
 const $ = (s, root=document)=>root.querySelector(s);
 const app=$('#app'), dlg=$('#dialog');
 const paths={
+  collapse:'M11 6l-6 6 6 6M19 6l-6 6 6 6',
+  fold:'M3 12h7m-3-3 3 3-3 3m14-3h-7m3-3-3 3 3 3M3 4h18M3 20h18',
+  unfold:'M10 12H3m3-3-3 3 3 3m8-3h7m-3-3 3 3-3 3M3 4h18M3 20h18',
   board:'M3 4h18v16H3zM9 4v16M15 4v16M6 8v4M12 8v7M18 8v2',
   sync:'M21 5v6h-6M3 19v-6h6M4 8a9 9 0 0 1 16-1l1 4M3 13l1 4a9 9 0 0 0 16-1',
   bug:'M8 7a4 4 0 0 1 8 0M6 13H2m20 0h-4M5 5l3 3m11-3-3 3M7 18l-4 3m14-3 4 3M6 9h12v6a6 6 0 0 1-12 0zM12 14v7',

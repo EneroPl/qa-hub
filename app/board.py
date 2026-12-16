@@ -97,6 +97,19 @@ def readiness(checklist, reopened=False):
 BUG = re.compile(r'^(?:\[\s*)?(?:bug|баг|дефект)(?:\b|_)',re.I)
 
 
+def issue_status(node):
+    return node.get('status') or ('Выполнено' if node['done'] else 'Открыт')
+
+
+def collect_statuses(items, task_statuses, bug_statuses):
+    """Share only the column names across releases, never their cards or counts."""
+    for source in items.values():
+        task_statuses.add(source['status'])
+        for node in walk(task_checks(source) or []):
+            if BUG.match(node['name']):
+                bug_statuses.add(issue_status(node))
+
+
 def planfix_summary(source, detail=False):
     roots = task_checks(source)
     complete = bool(source.get('treeLoaded')) and roots is not None
@@ -111,7 +124,7 @@ def planfix_summary(source, detail=False):
         if bug:
             bugs.append(dict(key=key,title=node['name'],done=node['done'],
                              code='№'+str(node['id']) if 'status' in node else 'Пункт',
-                             status=node.get('status') or ('Выполнено' if node['done'] else 'Открыт')))
+                             status=issue_status(node)))
         if detail:
             node['key']=key
             node['bug']=bug
@@ -136,8 +149,14 @@ def build(db, rid, only=None):
     if only and only not in members:
         raise Problem('Задачи больше нет в этом релизе.',404)
     other = set()
+    task_statuses, bug_statuses = set(), set()
+    if not only:
+        collect_statuses(members, task_statuses, bug_statuses)
     for row in db.execute('SELECT items FROM releases WHERE id<>?',(rid,)):
-        other.update(json.loads(row['items']))
+        siblings = json.loads(row['items'])
+        other.update(siblings)
+        if not only:
+            collect_statuses(siblings, task_statuses, bug_statuses)
     records = {g['task']:g for g in catalog(db,only)}
     tasks = []
     for task, source in members.items():
@@ -160,4 +179,7 @@ def build(db, rid, only=None):
         if only:
             item['checks'] = checks
         tasks.append(item)
-    return dict(tasks=tasks,synced=r['synced'],error=r['error'],tag=r['tag'],status=r['status'],id=rid)
+    result = dict(tasks=tasks,synced=r['synced'],error=r['error'],tag=r['tag'],status=r['status'],id=rid)
+    if not only:
+        result['columns'] = dict(tasks=sorted(task_statuses),bugs=sorted(bug_statuses))
+    return result

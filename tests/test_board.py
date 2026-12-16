@@ -50,6 +50,23 @@ class ReleaseTests(unittest.TestCase):
                 self.assertEqual(e.exception.status,403)
         self.assertNotIn('example-token',json.dumps(self.client.request('/api/me')))
 
+    def test_board_columns_use_both_snapshots_but_cards_stay_in_their_release(self):
+        self.load()
+        nested=dict(id=65,name='Bug: Исправление',status='Ждёт ответа', done=False)
+        task=dict(name='Другая задача',status='Оценка',updated=1,treeLoaded=True,
+                  subtasks=[dict(id=63,name='Тест',status='В работе',done=False,children=[nested])],checklist=[])
+        with storage.database() as db:
+            db.execute("INSERT INTO releases(id,tag,status,items,synced) VALUES(801,'v2.11.0','Новая',?,1)",
+                       (json.dumps({'902':task}),))
+        a=self.client.request('/api/board/800')
+        b=self.client.request('/api/board/801')
+        self.assertEqual(a['columns'],b['columns'])
+        self.assertEqual(a['columns'],dict(tasks=['Оценка','Разработка'],bugs=['Ждёт ответа']))
+        self.assertEqual([t['id'] for t in a['tasks']],['901'])
+        self.assertEqual([t['id'] for t in b['tasks']],['902'])
+        self.assertEqual(a['tasks'][0]['planfixIssues'],[])
+        self.assertNotIn('columns',self.client.request('/api/board/800/901'))
+
     def test_https_get_only(self):
         conn=MagicMock()
         response=conn.getresponse.return_value
