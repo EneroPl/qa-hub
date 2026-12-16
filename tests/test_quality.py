@@ -176,6 +176,30 @@ class QualityTests(unittest.TestCase):
         for name in ('Завершён',' завершена ','Завершенный','Завершённая','Completed'):
             self.assertFalse(planfix.scheduled(name))
 
+    def test_archive_stops_planfix_reads_until_manual_reopening(self):
+        self.release='Архив'
+        self.snapshot()
+        for status in ('Архив',' В  АРХИВЕ ','Архивная','Архивный','Archive','Archived'):
+            self.assertFalse(planfix.scheduled(status))
+        self.assertFalse(self.c.request('/api/me')['releases'][0]['automatic'])
+        self.assertFalse(self.c.request('/api/board/800')['automatic'])
+        with patch.object(planfix,'_begin') as launch, patch.object(planfix,'fetch') as fetch:
+            planfix.tick()
+            launch.assert_not_called()
+            # The queue might already contain this release when it is archived.
+            planfix._run([800],None,automatic=True)
+            fetch.assert_not_called()
+            launch.return_value={'running':True}
+            self.c.request('/api/sync',{'release':800},202)
+            launch.assert_called_once_with([800],None,fast=False)
+        self.release='В работе'
+        self.task['status']='Архив'
+        self.snapshot()
+        self.assertTrue(self.c.request('/api/board/800')['automatic'])
+        with patch.object(planfix,'_begin') as launch:
+            planfix.tick()
+            launch.assert_called_once_with([800],automatic=True)
+
     def test_history_requires_browser_session(self):
         self.snapshot()
         self.c.request('/api/quality/800',None,400,{'QUERY_STRING':'kind=invalid'})

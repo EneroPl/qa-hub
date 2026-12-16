@@ -12,10 +12,9 @@ def normalized(value):
 
 
 def closed(status):
-    # Archived releases are monitored for changes, but no longer belong in a tester's queue.
+    # Completed work leaves the personal queue even if Planfix can still send a retest.
     return not planfix.scheduled(status) or normalized(status) in {
-        'архив','в архиве','архивная','архивный','archive','archived','выполнена',
-        'выполнен','выполнено','выполненная','выполненный','done'}
+        'выполнена','выполнен','выполнено','выполненная','выполненный','done'}
 
 
 TEST_NAME=re.compile(r'^\[?\s*(?:тест(?:ирование|ы)?|ретест|qa|test(?:ing)?|retest)(?=\W|$)',re.I)

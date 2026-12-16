@@ -161,6 +161,10 @@ async function run() {
     data.me.releases=[{id:22,tag:'v3.34.0',synced:Date.now()/1000},{id:21,tag:'v3.33.0',synced:Date.now()/1000}];
     data.me.connected=true;
     data.me.planfix='https://example.planfix.ru';
+    Object.assign(data.me.releases[0],{status:'В работе',automatic:true});
+    Object.assign(data.me.releases[1],{status:'Архив',automatic:false});
+    await visit('/#settings','.planfix .schedule');
+    assert.deepEqual(await page.locator('.planfix .schedule').allTextContents(),['Каждые 5 мин','Только вручную']);
     const bug={key:'1-1',title:'Ошибка в выборе способа доставки',code:'QA-001',severity:'Major'};
     const entry={id:'100001',name:report.title,status:'Разработка',updated:Date.now()/1000,issues:[bug],checks:[],report,readiness:'untested',total:0,completed:0,checklist:[]};
     const pfBug={key:'pf-task-46',title:'Bug: Документ',code:'№46',status:'В работе',done:false};

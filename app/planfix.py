@@ -70,7 +70,8 @@ log = logging.getLogger('ygqa')
 
 def scheduled(status):
     # "Выполненная" and "Тестирование" can still be followed by a retest.
-    return status.strip().casefold().replace('ё','е') not in {
+    return ' '.join(status.casefold().replace('ё','е').split()) not in {
+        'архив','в архиве','архивная','архивный','archive','archived',
         'завершен','завершена','завершенное','завершено','завершенная','завершенный',
         'завершены','completed','finished'}
 

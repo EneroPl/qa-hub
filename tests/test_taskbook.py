@@ -98,7 +98,9 @@ class TaskbookTests(unittest.TestCase):
              patch.object(planfix,'task_details',return_value=self.task) as detail:
             self.user.request(SYNC,{},202)
             self.wait_for_sync()
-            detail.assert_called_once_with('901',None)
+            # Archiving takes the same final full snapshot as closing a release.
+            detail.assert_called_once_with('901',None,None)
+        self.assertFalse(self.user.request('/api/board/801')['automatic'])
         self.assertFalse(self.user.request(BOOK)['tasks'])
         self.assertTrue(self.user.request('/api/board/801')['subscriptionClosed'])
 
@@ -218,7 +220,7 @@ class TaskbookTests(unittest.TestCase):
         self.user.request(SUB,{**ON,'release':801})
         self.assertEqual(len(self.notices()),2)
         self.sync('Архив')
-        self.assertTrue(planfix.scheduled('Архив'))
+        self.assertFalse(planfix.scheduled('Архив'))
         self.assertEqual([t['release'] for t in self.user.request(BOOK)['tasks']],[801])
         self.assertEqual([e['release'] for e in self.notices()],[801])
         self.assertTrue(self.user.request('/api/board/800/901')['subscriptionClosed'])

@@ -90,7 +90,7 @@ class ReleaseTests(unittest.TestCase):
         task.update(name='Релиз v 2.10.0, на проде с 11-12-2026 18:18',status={'name':'Архив'})
         self.load()
         release=self.client.request('/api/board/800')
-        self.assertEqual((release['tag'],release['status'],release['automatic']),('v2.10.0','Архив',True))
+        self.assertEqual((release['tag'],release['status'],release['automatic']),('v2.10.0','Архив',False))
         self.assertEqual([t['id'] for t in release['tasks']],['901'])
         task['name']='Релиз v 2.10.0-rc.1, на проде с 11.12.2026'
         self.assertEqual(planfix.parse(self.release,800)[0],'v2.10.0-rc.1')
