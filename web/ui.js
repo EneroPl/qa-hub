@@ -428,7 +428,7 @@ async function route(){
       if(location.hash==='#settings'){
         people=me.role==='admin'?await api('users'):[];
         invites=me.role==='admin'?await api('invitations'):[];
-        document.title='Настройки · Yourgood QA';settings();return
+        document.title='Настройки · Yourgood QA';settings();watchRefresh(session.sync);return
       }
       if(location.hash==='#regression'){
         cases=await api('cases');document.title='Регресс · Yourgood QA';regression();return

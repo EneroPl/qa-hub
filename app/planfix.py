@@ -85,6 +85,8 @@ def fetch(rid, *, release=False, offset=None):
         if data.get('result')!='success' or t['id']!=rid or not isinstance(t['name'],str) or not t['name'].strip():
             raise ValueError()
         return dict(name=' '.join(t['name'].split())[:500],status=status_name(t),updated=int(time.time()))
+    except TimeoutError:
+        raise Problem('Истекло время ожидания ответа Planfix. Проверьте соединение с сервера.', 504) from None
     except (OSError, http.client.HTTPException, RecursionError, TypeError, AttributeError, KeyError, ValueError):
         raise Problem('Не удалось прочитать список задач из Planfix.', 502) from None
     finally:
@@ -192,13 +194,17 @@ def request_sync(db, user, args):
     return _begin([rid],task)
 
 
+def configured():
+    return list(dict.fromkeys(release_id(i.strip()) for i in
+                              os.getenv('QA_PLANFIX_RELEASES','').split(',') if i.strip()))
+
+
 def start():
     """Import explicitly configured releases once. Subsequent refreshes require a button press."""
     if not enabled():
         return
     with database() as db:
         known = {row['id'] for row in db.execute('SELECT id FROM releases')}
-    seeds = [release_id(i.strip()) for i in os.getenv('QA_PLANFIX_RELEASES','').split(',') if i.strip()]
-    missing = [i for i in dict.fromkeys(seeds) if i not in known]
+    missing = [i for i in configured() if i not in known]
     if missing:
         _begin(missing)

@@ -149,6 +149,10 @@ async function run() {
     assert.equal(await page.locator('.ticket button, [data-act=qa-sync], [data-act=upload]').count(),0);
     await page.locator('.m-untested').click();
     assert.equal(await page.locator('.ticket').count(),1);
+    data.me={...data.me,user:owner,releases:[],sources:[22,23],sync:{error:'Нет связи с Planfix'}};
+    await visit('/','.retry');
+    assert.equal(await page.locator('[data-act=qa-sync]').count(),2);
+    await check('retry',[320,360,600,768,1366]);
     data.me=null;
     await visit('/','#login');
     await check('login',[320,360,600,768,1366]);

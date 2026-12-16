@@ -156,6 +156,10 @@ main.wrap:has(>.dashboard){padding-top:29px}
 .sync-progress{display:flex;justify-content:space-between;align-items:center;gap:10px;padding:11px 15px;background:#e9f1ff;border-radius:10px;color:#254ead;font-size:13px;flex-wrap:wrap}
 .task-detail .sync-progress,.wrap>.sync-progress{margin-bottom:18px}
 .sync-progress progress{height:8px;accent-color:var(--blue)}
+.retry{width:min(100%,380px);border-bottom:1px solid var(--edge);padding:8px 0;gap:8px}
+.retry span{font-size:13px;color:var(--dim)}
+.empty .retry{justify-content:center;gap:15px}
+.empty .error{max-width:520px}
 .ring b{font-size:18px}
 .danger{--tone:#bf314b;--wash:#ffe0e6}
 .ticket-no{padding:0}

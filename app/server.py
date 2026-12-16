@@ -340,7 +340,8 @@ class Request:
                     return self.respond(dict(user=public_user(user),setup=local_setup,external=bool(EXTERNAL),
                                              planfix=PLANFIX,linkBase=LINK_BASE,connected=planfix.enabled(),
                                              preferences=board.preferences(db,user['id']),releases=board.releases(db),
-                                             sync=planfix.progress()))
+                                             sync=planfix.progress(),
+                                             sources=planfix.configured() if user['role']=='admin' else []))
                 if path == '/api/sync':
                     return self.respond(planfix.progress())
                 m = re.fullmatch(r'/api/board/([1-9][0-9]{0,9})(?:/([1-9][0-9]{0,9}))?',path)

@@ -15,12 +15,21 @@ function profileFields(){
     <label class="row"><input type="checkbox" name="compact" ${session.preferences?.compact?'checked':''}>Компактные карточки</label>
     ${msg}<button class="btn">Сохранить профиль</button></form>`
 }
+function missingSources(){
+  if(me.role!=='admin'||!session.connected)return '';
+  return (session.sources||[]).filter(id=>!session.releases.some(r=>r.id===id)).map(id=>`<div class="between wrapline retry">
+    <span>Planfix №${id}</span>
+    <button class="btn" data-act="qa-sync" data-release="${id}">${icon('sync')}Получить релиз</button>
+    </div>`).join('')
+}
 function planfixSettings(){
   const items=session.releases||[], admin=me.role==='admin'&&session.connected;
+  const failed=items.some(i=>i.error)||session.sync?.error;
   return `<section class="box stack planfix">
-    <div class="between wrapline"><h2>Planfix</h2><span class="pill ${!session.connected?'':items.some(i=>i.error)?'fix':'ok'}">${!session.connected?'Не настроен':items.some(i=>i.error)?'Ошибка обновления':'Подключён'}</span></div>
+    <div class="between wrapline"><h2>Planfix</h2><span class="pill ${!session.connected?'':failed?'fix':'ok'}">${!session.connected?'Не настроен':failed?'Ошибка обновления':items.length?'Подключён':'Настроен'}</span></div>
     <p>${session.connected?'Только чтение. Состав и статусы обновляются вручную на доске. Все участники видят задачи подключённых релизов.':'Для синхронизации администратор сервера должен настроить домен и токен Planfix. Сохранённые данные доступны на доске.'}</p>
     ${items.map(r=>`<div><div class="between wrapline"><a href="#releases/${r.id}">${esc(r.tag)} · №${r.id}</a><span class="muted">${when(r.synced)}</span></div>${r.error?`<p class="error">${esc(r.error)}</p>`:''}</div>`).join('')}
+    ${missingSources()}
     ${admin?button('qa-connect','Подключить релиз','add'):''}
     ${session.planfix?pfButton(items[0]?.id,'Открыть последний релиз в Planfix'):''}
   </section>`
@@ -30,9 +39,12 @@ async function releasePage(nav){
   const releases=session.releases||[];
   const rid=Number(requested)||session.preferences?.pinned||releases[0]?.id;
   document.title='Релизы · Yourgood QA';
-  if(!rid){
-    shell('board',title('Релизы')+`<div class="box empty">${icon('release')}<h2>Нет подключённых релизов</h2>
-      <p class="muted">${session.connected?'Добавьте карточку релиза по номеру Planfix.':'Подключение Planfix доступно в настройках сервера.'}</p>
+  if(!rid||(!releases.length&&session.connected)){
+    const sync=session.sync||{};
+    shell('board',title('Релизы')+`<div class="box empty">${icon('release')}<h2>${sync.running?'Загружаем данные Planfix':sync.error?'Данные Planfix пока недоступны':'Нет подключённых релизов'}</h2>
+      ${sync.error?`<p class="error">${esc(sync.error)}</p>`:''}
+      ${missingSources()}
+      <p class="muted">${session.connected?(sync.running?'Доска появится после загрузки.':me.role==='admin'?'Можно также добавить релиз по номеру карточки.':'Состав релизов загружает администратор.'):'Подключение Planfix доступно в настройках сервера.'}</p>
       ${session.connected&&me.role==='admin'?button('qa-connect','Подключить релиз','add','btn primary'):'<a href="#reports">К отчётам</a>'}</div>`);
     watchRefresh(session.sync);return
   }
@@ -233,8 +245,8 @@ async function boardAction(b){
     case 'qa-sync':
       b.disabled=true;
       try{
-        const job=await api('sync',{release:board.id,task:b.dataset.task});
-        watchRefresh(job)
+        const job=await api('sync',{release:b.dataset.release||board.id,task:b.dataset.task});
+        watchRefresh(job,!!b.dataset.release)
       }catch(e){b.disabled=false;toast(e.message)}
       return;
     case 'qa-about':return modal('Готовность релиза',`<p>Готовность — доля задач, у которых в Planfix есть чек-лист и отмечены все его пункты. В расчёт входят все задачи релиза.</p>
