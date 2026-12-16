@@ -142,6 +142,19 @@ def planfix_summary(source, detail=False):
     return result
 
 
+def evidence_files(db,refs):
+    # quality.links excludes dismissed findings and superseded revisions.
+    media={}
+    for ref in refs:
+        row=db.execute('SELECT sha FROM reports WHERE id=?',(ref['id'],)).fetchone()
+        if row and location(row['sha']).is_file():
+            for issue in details(location(row['sha']))[0]:
+                if int(issue['key'])==ref['item']:
+                    for file in issue['detail'].get('media',[]):
+                        media.setdefault(file['url'],file)
+    return list(media.values())
+
+
 def build(db, rid, only=None):
     r = db.execute('SELECT * FROM releases WHERE id=?',(rid,)).fetchone()
     if not r:
@@ -168,6 +181,8 @@ def build(db, rid, only=None):
             refs=links.get((task,bug['key']))
             if refs:
                 bug['reports']=refs
+                if only:
+                    bug['media']=evidence_files(db,refs)
                 if report:
                     linked.update({ref['item']:bug['key'] for ref in refs if ref['id']==report['id']})
         if only:

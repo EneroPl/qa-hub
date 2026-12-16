@@ -140,12 +140,20 @@ def cleanup(db):
             path(ref).unlink(missing_ok=True)
 
 
-def serve(request,db,user,ref):
+def resolve(db,user,ref):
     file=path(ref)
     if not db.execute('''SELECT 1 FROM media_uploads WHERE ref=? AND
             (used=2 OR uid=? OR (used=1 AND ?='admin'))''',(ref,user['id'],user['role'])).fetchone() or not file.is_file():
         raise Problem('Вложение недоступно.',404)
     mime=next(k for k,v in FORMATS.items() if ref.endswith('.'+v))
+    return file,mime
+
+
+def serve(request,db,user,ref):
+    return serve_file(request,*resolve(db,user,ref))
+
+
+def serve_file(request,file,mime):
     size=file.stat().st_size
     request.headers.append(('Accept-Ranges','bytes'))
     wanted=request.env.get('HTTP_RANGE')

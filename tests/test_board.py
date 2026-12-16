@@ -237,6 +237,80 @@ class ReleaseTests(unittest.TestCase):
             db.execute("UPDATE releases SET items='{}' WHERE id=800")
         self.client.request(endpoint,None,404,auth)
 
+    def test_media_presence_without_downloading_files(self):
+        from app import attachments, taskcontext
+        attachments._available.cache_clear()
+        self.addCleanup(attachments._available.cache_clear)
+        self.load()
+        sample=dict(name='Test',status='В работе',updated=1,treeLoaded=True,checklist=[],subtasks=[
+            dict(id=n,name='Bug: Example',done=False,status='На тест',inlineMedia=n==102) for n in range(100,103)])
+        with storage.database() as db:
+            db.execute('UPDATE releases SET items=? WHERE id=800',(json.dumps({'901':sample}),))
+        url='/api/board/800/901/bug-media/'
+        headers={'QUERY_STRING':'check=1'}
+        with patch.object(taskcontext,'_get',side_effect=[
+                {'files':[dict(id=1,name='document.pdf'),dict(id=2,name='external.jpg',link='external')]},
+                {'files':[dict(id=3,name='clip.webm')]}]) as get:
+            self.client.request(url+'999',None,404,headers)
+            self.client.request(url+'100',None,403,{**headers,'HTTP_X_QA':''})
+            for _ in range(2):
+                for n in range(100,103):
+                    self.assertEqual(self.client.request(url+str(n),None,200,headers),dict(bug=str(n),available=n!=100))
+            self.assertEqual([c.args[0] for c in get.call_args_list],['task/100/files','task/101/files'])
+        self.assertFalse(taskcontext.has_inline_media('<img src="https://outside.invalid/p.png">'))
+        self.assertTrue(taskcontext.has_inline_media('<img src="data:image/gif;base64,R0lGODlhdGVzdA==">'))
+
+    def test_browser_bug_attachments_are_scoped_and_zip_matches_originals(self):
+        import io, zipfile, secrets
+        from app import taskcontext
+        self.load()
+        self.client.request('/api/password',dict(password='local-test-only'))
+        token='codex_'+secrets.token_urlsafe(32)
+        sample=dict(name='Task',status='Разработка',updated=1,treeLoaded=True,checklist=[
+            dict(id=91,name='Bug: Checklist',done=False)],subtasks=[
+            dict(id=89,name='Bug: Review',done=False,status='На ревью'),
+            dict(id=90,name='Test',done=False,status='На тест')])
+        with storage.database() as db:
+            db.execute('UPDATE releases SET items=? WHERE id=800',(json.dumps({'901':sample}),))
+            db.execute("INSERT INTO codex_devices(uid,digest,code,created) VALUES(1,?,'QA',0)",(server.uid_key(token),))
+            db.execute("INSERT INTO users(name,login,role) VALUES('Other','other','tester')")
+        endpoint='/api/board/800/901/bug-media/'
+        img=b'GIF89a'+b'a'*30
+        video=b'\0\0\0\x20ftypisom'+b'0'*80
+        source={'task':dict(id=89,name='Bug',description='<img src="https://outside.invalid/image.png">')}
+        files={'files':[dict(name='../A.gif',id=1),dict(name='A.mp4',id=2),dict(name='copy.gif',id=3),
+                        dict(name='private.png',link='https://outside.invalid',id=4),dict(name='other.pdf',id=5)]}
+        with patch.object(taskcontext,'_get',side_effect=[source,files,img,video,img]) as get:
+            for n in ('90','91','99'):
+                self.client.request(endpoint+n,None,404)
+            self.client.request(endpoint+'89',None,403,{'HTTP_X_QA':''})
+            get.assert_not_called()
+            result=self.client.request(endpoint+'89')
+            self.assertEqual([c.args[0] for c in get.call_args_list],['task/89?fields=id,name,description',
+                'task/89/files','file/1/download','file/2/download','file/3/download'])
+        urls=[f['url'] for f in result['files']]
+        self.assertEqual(len(urls),2)
+        self.assertEqual(self.client.request(urls[0]),img)
+        self.assertEqual(self.client.request(urls[1],None,206,{'HTTP_RANGE':'bytes=2-8'}),video[2:9])
+        self.client.request(urls[0].replace('/api/attachments/','/api/kit/materials/'),None,404,{'HTTP_X_QA_CODEX':token})
+        archive='/api/media/archive'
+        args=dict(prefix='bug-89',files=urls)
+        with zipfile.ZipFile(io.BytesIO(self.client.request(archive,args))) as bundle:
+            self.assertEqual(bundle.namelist(),['bug-89-01.gif','bug-89-02.mp4'])
+            self.assertEqual(bundle.read(bundle.namelist()[0]),img)
+            self.assertEqual(bundle.read(bundle.namelist()[1]),video)
+        self.client.request(archive,dict(args,prefix='../test'),422)
+        self.client.request(archive,dict(args,files=['https://outside.invalid/']),404)
+        with storage.database() as db:
+            db.execute('UPDATE kit_sets SET uid=2')
+        self.client.request(archive,args,404)
+        self.client.request(urls[0],None,404)
+        with storage.database() as db:
+            db.execute('UPDATE kit_sets SET uid=1')
+            db.execute('UPDATE releases SET items=? WHERE id=800',(json.dumps({'901':dict(sample,subtasks=[])}),))
+        self.client.request(urls[1],None,404)
+        self.client.request(archive,args,404)
+
     def test_custom_selection_all_statuses_and_namespaces(self):
         from app import kitresume
         self.load()

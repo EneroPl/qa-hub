@@ -335,6 +335,10 @@ def checklist(tid, *, children=False):
             row = dict(id=item['id'], name=' '.join(item['name'].split())[:550],parent=parent or None)
             if BUG.match(row['name']) and (not children or 'description' in item):
                 row['description'] = description(item.get('description'))
+                if children:
+                    # Keep only a boolean, never signed URLs or inline file contents.
+                    from .taskcontext import has_inline_media
+                    row['inlineMedia'] = has_inline_media(item.get('description'))
             if children:
                 if not parent or item['id'] <= 0 or item['id'] == tid:
                     raise Problem('Planfix не подтвердил связь подзадачи с задачей.',502)

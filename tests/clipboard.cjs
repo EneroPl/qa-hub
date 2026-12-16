@@ -7,19 +7,26 @@ const {chromium}=require('playwright');
 async function checkQaKit(page,root){
   // Use real task rendering and the system clipboard, with only synthetic snapshots.
   const task={id:'901',name:'Поиск',status:'В ретест',readiness:'pending',updated:1,total:1,completed:0,
-    issues:[{key:'1-1',title:'Unrelated QA issue'}],checks:[],checklist:[{id:44,name:'Тест',status:'На тест',done:false}],
+    issues:[{key:'1-1',title:'Unrelated QA issue',environment:'Инбокс, экран шириной 375 px.',
+      steps:'1) Открыть DevTools и включить эмуляцию мобильного устройства.\n2) Установить viewport 390x844, DPR 2.\n3) При ширине окна 375 CSS px открыть уведомление.\n4) Изменить масштаб карты на 150%.',
+      expected:'Ширина кнопки 44 px.',actual:'Высота строки 52 px.'}],checks:[],checklist:[{id:44,name:'Тест',status:'На тест',done:false}],
     planfixIssues:[
       {key:'pf-task-45',title:'Bug: Пробел',status:'На тест',description:'Текст <script> в поле\nСтрока два'},
       {key:'pf-task-46',title:'Bug: <img src=x> Выдача',status:' В  РЕТЕСТ '},
       {key:'pf-task-45',title:'Duplicate',status:'На тест'},
-      {key:'pf-task-47',title:'Closed',status:'В ретест',done:true},
+      {key:'pf-task-47',title:'Closed',status:'В ретест',done:true,
+        description:'Шаги воспроизведения\n1. Задать экран 375×812 px, масштаб 100%. Загрузить Инбокс.\n2. Установить ширину окна 390 px.\n3. Установить масштаб браузера 100%.\n4. Повернуть телефон.\n5. На экране 20 карточек. При ширине 375 px открыть первую.'},
       {key:'pf-item-45',title:'Checklist item',status:'На тест'},
       ...['На ревью','В работе','Очередь','Выполненная','Завершенная','На ретест','На тестировании'].map(
         (status,i)=>({key:'pf-task-'+(50+i),title:'Excluded '+i,status}))
     ]};
   const release={id:80,tag:'v0.1.0',status:'В работе',tasks:[task]};
+  await page.route(/\/bug-media\/\d+\?check=1$/,r=>{
+    const bug=new URL(r.request().url()).pathname.split('/').pop();
+    return r.fulfill({json:{bug,available:bug==='719'}})
+  });
   const methods=[];
-  await page.route('**/api/me',r=>r.fulfill({json:{user:{id:1,name:'QA',role:'tester'},releases:[release]}}));
+  await page.route('**/api/me',r=>r.fulfill({json:{user:{id:1,name:'QA',role:'tester'},connected:true,releases:[release]}}));
   await page.route('**/api/board/80/901',r=>{methods.push(r.request().method());return r.fulfill({json:release})});
   let calls=0,denied=false;
   const materials={ref:'ab'.repeat(16),rid:80,task:'901',tag:release.tag,expires:Math.floor(Date.now()/1000)+86400};
@@ -61,6 +68,25 @@ async function checkQaKit(page,root){
   assert.equal(await page.locator('.kit-items :checked').count(),12);
   const allBugs=await preview.inputValue();
   for(const s of ['Пункт №45','Closed','Excluded 0','Unrelated QA issue','Баги, выбранные вручную'])assert(allBugs.includes(s),s);
+  // Browser-only setup may arrive untagged from either Planfix or a local QA report.
+  const platforms=page.locator('#kit-device'),plain=page.locator('#kit-plain');
+  for(const value of ['android','ios']){
+    await platforms.selectOption(value);
+    for(const usePlain of [false,true]){
+      await plain.setChecked(usePlain);
+      const mobile=await preview.inputValue();
+      for(const action of ['1. Загрузить Инбокс.','2. Повернуть телефон.','3. На экране 20 карточек. Открыть первую.','1) Открыть уведомление.',
+                            '2) Изменить масштаб карты на 150%.','Ширина кнопки 44 px.','Высота строки 52 px.'])
+        assert(mobile.includes(action),value+' missing '+action);
+      assert(!/экран шириной|ширин[ау] окна|375|390|812|844|viewport|масштаб браузера|100%|DPR|DevTools|эмуляци/i.test(mobile),mobile);
+    }
+    await plain.uncheck()
+  }
+  await platforms.selectOption('pc');
+  assert((await preview.inputValue()).includes('Задать экран 375×812 px, масштаб 100%.'));
+  await platforms.selectOption('all');
+  assert((await preview.inputValue()).includes('только на ПК'));
+  assert.equal(await preview.inputValue(),allBugs);
   await page.locator('.kit-all').click();
   assert(await copy.isDisabled());
   await boxes.nth(1).check();
@@ -186,6 +212,70 @@ async function checkQaKit(page,root){
   assert.deepEqual(registered,{bugs:['719'],context:false,stamp:'example',device:'android'});
   const last=await clipboard();
   assert(last.includes('№719')&&!last.includes('№718'));
+  // A standalone export must keep the last registered QA Kit selection intact.
+  let mediaCalls=0,archive;
+  const imageUrl='/api/media/a.png';
+  await page.route('**/api/board/80/901/bug-media/719',r=>{
+    mediaCalls++;
+    return r.fulfill({json:{bug:'719',files:[{url:imageUrl,label:'Экран Android',mime:'image/png'}],warnings:[]}})
+  });
+  await page.route('**/api/media/archive',r=>{
+    archive=r.request().postDataJSON();
+    return r.fulfill({contentType:'application/zip',body:Buffer.from('PK')})
+  });
+  denied=false;
+  const standalone=page.locator('#kit-plain'),save=page.locator('.kit-download');
+  await standalone.check();
+  await context.check();
+  await page.locator('.kit-context').filter({hasText:'Изображений — 2'}).waitFor();
+  assert.equal(mediaCalls,0);
+  assert(await save.isEnabled());
+  for(const [width,height] of [[1366,768],[390,844],[320,568],[667,375]]){
+    await page.setViewportSize({width,height});
+    assert(await page.locator('.kit-dialog').evaluate(box=>box.scrollWidth<=box.clientWidth+1&&
+      box.querySelector('.kit-body').scrollWidth<=box.querySelector('.kit-body').clientWidth+1&&
+      box.querySelector('.kit-download').getBoundingClientRect().bottom<=innerHeight),'MD '+width);
+  }
+  await page.setViewportSize({width:320,height:568});
+  await page.locator('.kit-choice').last().scrollIntoViewIfNeeded();
+  await page.locator('.kit-choice [data-media="719"]').waitFor();
+  assert.equal(await page.locator('.kit-choice [data-media]:visible').count(),1);
+  assert.equal(await page.evaluate(()=>issueBody({title:'Без файла',media:[]}).includes('issue-assets')),false);
+  await page.locator('.kit-choice [data-media="719"]').click();
+  const gallery=page.locator('.media-dialog');
+  await gallery.locator('figure').waitFor();
+  assert.equal(mediaCalls,1);
+  assert(await gallery.evaluate(box=>box.scrollWidth<=box.clientWidth+1&&
+    box.querySelector('.media-body').scrollWidth<=box.querySelector('.media-body').clientWidth+1));
+  await gallery.locator('figure button').click();
+  await gallery.getByText(/Изображение скопировано/).waitFor();
+  const zip=page.waitForEvent('download');
+  await gallery.locator('.media-archive').click();
+  assert.equal((await zip).suggestedFilename(),'bug-719.zip');
+  assert.deepEqual(archive,{prefix:'bug-719',files:[imageUrl]});
+  const single=page.waitForEvent('download');
+  await gallery.locator('a[download]').click();
+  assert.equal((await single).suggestedFilename(),'bug-719-01.png');
+  await gallery.locator('.kit-close').click();
+  await gallery.waitFor({state:'detached'});
+  assert(await boxes.last().isChecked());
+  const draft=await preview.inputValue();
+  for(const name of ['# Проверка багов','№719','task-901-01.png','task-901-02.png','bug-719-01.png','Жест назад','## Результат проверки'])assert(draft.includes(name),name);
+  assert(!/QA Kit|Codex|QA-Hub-Materials|\/api\/|IMG-0|task-901-03|Свайп вправо|<img|№718/.test(draft));
+  registered=null;
+  const file=page.waitForEvent('download');
+  await save.click();
+  const md=await file;
+  assert.equal(md.suggestedFilename(),'test-901-android.md');
+  assert.equal(require('node:fs').readFileSync(await md.path(),'utf8'),draft);
+  await copy.click();
+  await page.getByText('Запрос скопирован.').waitFor();
+  assert.equal(await clipboard(),draft);
+  assert.equal(registered,null);
+  await standalone.uncheck();
+  assert((await preview.inputValue()).includes('QA-Hub-Materials: '+materials.ref));
+  assert(!await save.isVisible());
+  console.log('Standalone MD OK. Private context, media, clipboard and downloads.');
   console.log('QA Kit OK. Exact bug statuses, descriptions, selection, duplicate and stale snapshot handling.')
 }
 

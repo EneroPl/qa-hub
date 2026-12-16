@@ -137,6 +137,9 @@ def init():
           name TEXT NOT NULL, mime TEXT NOT NULL, size INTEGER NOT NULL, sha256 TEXT NOT NULL,
           PRIMARY KEY(ref,id));
         CREATE INDEX IF NOT EXISTS kit_file ON kit_images(sha256);
+        CREATE TABLE IF NOT EXISTS bug_media(
+          ref TEXT PRIMARY KEY REFERENCES kit_sets(ref) ON DELETE CASCADE,
+          bug TEXT NOT NULL);
         CREATE TABLE IF NOT EXISTS preferences(
           uid INTEGER PRIMARY KEY REFERENCES users(id), pinned INTEGER REFERENCES releases(id),
           compact INTEGER NOT NULL);

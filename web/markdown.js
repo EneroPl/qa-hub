@@ -207,14 +207,15 @@ async function regressionDialog(release,results){
 function issueBody(issue,action=''){
   const field=(label,value,tone='')=>`<section class="issue-field ${tone}"><h4>${label}</h4>
     ${value?`<div>${esc(value)}</div>`:'<span class="muted">Не указано</span>'}</section>`;
-  const media=(issue.media||[]).map(m=>{
+  const prefix=/^\d+-\d+$/.test(issue.key)?'bug-qa-'+issue.key:'bug-media';
+  const media=mediaList(issue.media).map((m,i)=>{
     const url=esc(m.url),label=esc(m.label);
     return `<figure>${m.mime.startsWith('video/')?
       `<video controls playsinline preload="none" aria-label="${label}" src="${url}"></video>`:
       `<a href="${url}" target="_blank" rel="noopener"><img loading="lazy" src="${url}" alt="${label}"></a>`}
       <figcaption><span>${label}</span>
         ${m.mime.startsWith('image/')?button('copy-screenshot','Скопировать изображение · '+m.label,'copy','small-btn'):''}
-        <a class="small-btn" aria-label="Скачать · ${label}" href="${url}" download>${icon('download')}</a></figcaption></figure>`
+        <a class="small-btn" aria-label="Скачать · ${label}" href="${url}" download="${mediaFilename(prefix,i,m.mime)}">${icon('download')}</a></figcaption></figure>`
   }).join('');
   return `<div class="issue-body">
     <button class="btn copy-issue" type="button" data-act="planfix-copy">${icon('link')}Скопировать в Planfix</button>
@@ -225,7 +226,9 @@ function issueBody(issue,action=''){
     ${field('Фактический результат',issue.actual||issue.summary,'actual')}</div>
     ${issue.reproduced?field('Воспроизведение',issue.reproduced):''}
     ${issue.retests?field('Ретесты',issue.retests,'retests'):''}
-    <section class="issue-assets"><h4>Медиа</h4>${media?'<div>'+media+'</div>':'<span class="muted">Нет вложений</span>'}</section>
+    ${media?`<section class="issue-assets"><header class="asset-heading"><h4>Медиа</h4>
+      <button type="button" class="open-media" data-act="media-archive" data-prefix="${prefix}">${icon('download')}Скачать ZIP</button>
+      </header><div>${media}</div></section>`:''}
     ${action?'<div class="issue-actions">'+action+'</div>':''}</div>`
 }
 
@@ -321,7 +324,7 @@ async function copyIssue(b){
   }finally{b.disabled=false;b.removeAttribute('aria-busy')}
 }
 
-async function copyScreenshot(b){
+async function copyScreenshot(b,notify=toast){
   const img=$('img',b.closest('figure'));
   b.disabled=true;
   try{
@@ -333,8 +336,8 @@ async function copyScreenshot(b){
       return new Promise((resolve,reject)=>canvas.toBlob(blob=>blob?resolve(blob):reject(Error('PNG')),'image/png'))
     };
     await navigator.clipboard.write([new ClipboardItem({'image/png':png()})]);
-    toast('Изображение скопировано. Вставьте его через Ctrl+V.')
-  }catch{toast('Не удалось скопировать изображение. Скачайте его и прикрепите к задаче.')}
+    notify('Изображение скопировано. Вставьте его через Ctrl+V.')
+  }catch{notify('Не удалось скопировать изображение. Скачайте его и прикрепите к задаче.')}
   finally{b.disabled=false}
 }
 document.addEventListener('toggle',e=>{

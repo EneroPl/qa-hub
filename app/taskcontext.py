@@ -1,4 +1,4 @@
-"""Read one task description and its images on demand. No file paths from the client."""
+"""Read a task description or bug attachments on demand. No file paths from the client."""
 import base64
 import binascii
 import hashlib
@@ -22,21 +22,22 @@ HOST = re.compile(r'(?:[a-z0-9-]+\.)+planfix\.(?:ru|com)')
 
 
 class Description(planfix.Description):
-    def __init__(self):
+    def __init__(self,video=False):
         super().__init__()
+        self.video = video
         self.inline = []
         self.references = {}
 
     def handle_starttag(self, tag, attrs):
         super().handle_starttag(tag, attrs)
-        if tag == 'img' and not self.hidden:
+        if (tag == 'img' or self.video and tag in ('video','source')) and not self.hidden:
             # Only inline data and verified Planfix getfile URLs can supply image bytes.
             fields = dict(attrs)
             src = fields.get('src') or ''
             caption = fields.get('alt') or fields.get('title') or ''
-            if src.startswith('data:image/'):
+            if src.startswith('data:image/') or self.video and src.startswith('data:video/'):
                 self.inline.append((caption,src))
-            else:
+            elif src:
                 self.references.setdefault(src,caption)
 
 
@@ -58,7 +59,7 @@ def _get(path, limit, *, binary=False):
         if (target.scheme != 'https' or not (HOST.fullmatch(target.hostname or '') or storage_redirect) or
                 target.username is not None or target.password is not None or target.port not in (None,443)):
             raise Problem('Адрес загрузки файла не принадлежит Planfix.',502)
-        headers = {'Accept':'application/octet-stream, image/*' if binary else 'application/json'}
+        headers = {'Accept':'application/octet-stream, image/*, video/*' if binary else 'application/json'}
         if not hop:
             planfix.request_slot()
             if not signed:
@@ -94,78 +95,116 @@ def _get(path, limit, *, binary=False):
     raise Problem('Не удалось получить файл из Planfix.',502)
 
 
-def _read(tid):
-    started = time.monotonic()
+def task_description(tid):
     task = _get(f'task/{tid}?fields=id,name,description',2*1024*1024).get('task')
     if (not isinstance(task,dict) or task.get('id')!=int(tid) or
             not isinstance(task.get('name'),str) or not task['name'].strip() or
             not isinstance(task.get('description') or '',str)):
         raise Problem('Planfix не подтвердил данные основной задачи.',502)
-    parser = Description()
+    return task
+
+
+def file_sources(tid,*,bug):
+    sources = {}
+    path = f'task/{tid}/files' if bug else f'task/{tid}/files?onlyFromDescription=true'
+    files = _get(path,1024*1024).get('files')
+    if not isinstance(files,list):
+        raise ValueError()
+    ids = set()
+    for f in files:
+        if not isinstance(f,dict) or not isinstance(f.get('name'),str):
+            continue
+        name,key = f['name'],f.get('id')
+        if not (IMAGE.search(name) or bug and re.search(r'\.(mp4|webm)$',name,re.I)):
+            continue
+        if f.get('link') or type(key) is not int or key<=0 or key in ids:
+            continue
+        ids.add(key)
+        sources[f'file/{key}/download'] = name
+    return sources
+
+
+def has_inline_media(html):
+    if not isinstance(html,str) or '<' not in html:
+        return False
+    parser = Description(video=True)
+    parser.feed(html)
+    parser.close()
+    if any(_signed_image(src) for src in parser.references):
+        return True
+    for _,src in parser.inline:
+        header,sep,encoded = src.partition(';base64,')
+        if sep and header[5:] in media.FORMATS:
+            try:
+                if media.identify(base64.b64decode(encoded[:172],validate=True))==header[5:]:
+                    return True
+            except (ValueError,binascii.Error):
+                pass
+    return False
+
+
+def _read(tid,*,bug=False):
+    count_limit = 24 if bug else MAX_IMAGES
+    limit = 64*1024*1024 if bug else LIMIT
+    overflow = ('Вместились не все медиа. Максимум 24 файла, по 32 МиБ, всего до 64 МиБ.'
+                if bug else 'Вместились не все изображения. Лимит — 8 файлов и 8 МиБ суммарно.')
+    started = time.monotonic()
+    task = task_description(tid)
+    parser = Description(video=bug)
     parser.feed(task.get('description') or '')
     parser.close()
     text = '\n'.join(' '.join(line.split()) for line in ''.join(parser.parts).splitlines() if line.strip())
     images, warnings, seen = [], [], set()
-    remaining = LIMIT
+    remaining = limit
 
     def add(name,raw):
         nonlocal remaining
         mime = media.identify(raw[:128])
-        if not mime or not mime.startswith('image/'):
+        if not mime or (not bug and not mime.startswith('image/')):
             raise ValueError()
         digest = hashlib.sha256(raw).hexdigest()
         if digest in seen:
             return
         seen.add(digest)
-        if len(images)>=MAX_IMAGES or len(raw)>remaining:
-            raise Problem('Вместились не все изображения. Лимит — 8 файлов и 8 МиБ суммарно.',413)
+        if len(images)>=count_limit or len(raw)>min(remaining,media.LIMIT):
+            raise Problem(overflow,413)
         remaining -= len(raw)
         label = ' '.join(name.split())[:140]
         if not label or re.search(r'://|planfixauth|signature=|base64,|^data:',label,re.I):
-            label = f'Изображение {len(images)+1}'
+            label = ('Видео ' if mime.startswith('video/') else 'Изображение ')+str(len(images)+1)
         images.append((label,mime,digest,raw))
 
     for name,src in parser.inline:
         try:
             add(name,base64.b64decode(src.split(';base64,',1)[-1],validate=True))
         except (ValueError,binascii.Error,Problem):
-            warnings.append('Часть встроенных изображений недоступна или превышает лимит.')
-            break
+            warnings.append('Часть встроенных файлов недоступна или превышает лимит.')
+            if not bug:
+                break
     # Some inline images are absent from /files?onlyFromDescription=true. The signed
     # URL is used only during this read and never included in the returned document.
     sources = {src:name for src,name in parser.references.items() if _signed_image(src)}
     try:
-        files = _get(f'task/{tid}/files?onlyFromDescription=true',1024*1024).get('files')
-        if not isinstance(files,list):
-            raise ValueError()
-        ids = set()
-        for f in files:
-            if not isinstance(f,dict) or not isinstance(f.get('name'),str):
-                continue
-            name,key = f['name'],f.get('id')
-            if not IMAGE.search(name) or f.get('link') or type(key) is not int or key<=0 or key in ids:
-                continue
-            ids.add(key)
-            sources[f'file/{key}/download'] = name
+        sources.update(file_sources(tid,bug=bug))
         if len(set(parser.references))>len(sources):
             warnings.append('В описании есть изображения без доступного файла Planfix.')
     except (ValueError,OSError,http.client.HTTPException,Problem):
-        warnings.append('Не удалось получить список изображений из описания Planfix.')
+        warnings.append('Не удалось получить список медиа Planfix.' if bug else 'Не удалось получить список изображений из описания Planfix.')
     for n,(source,name) in enumerate(sources.items()):
-        if n>=MAX_IMAGES or len(images)>=MAX_IMAGES or remaining<=0:
-            warnings.append('Вместились не все изображения. Лимит — 8 файлов и 8 МиБ суммарно.')
+        if n>=(count_limit*2 if bug else count_limit) or len(images)>=count_limit or remaining<=0:
+            warnings.append(overflow)
             break
         if time.monotonic()-started>32:
-            warnings.append('Не все изображения успели загрузиться.')
+            warnings.append('Не все файлы успели загрузиться.')
             break
         try:
-            add(name,_get(source,remaining,binary=True))
+            add(name,_get(source,min(remaining,media.LIMIT),binary=True))
         except Problem as exc:
-            warnings.append(str(exc))
-            if exc.status in (413,429):
+            warnings.append(overflow if bug and exc.status==413 else str(exc))
+            if exc.status==429 or not bug and exc.status==413:
                 break
         except (ValueError,OSError,http.client.HTTPException):
-            warnings.append('Не удалось загрузить часть изображений Planfix.')
+            warnings.append('Не удалось загрузить часть медиа Planfix.' if bug else 'Не удалось загрузить часть изображений Planfix.')
     return dict(id=str(tid),title=' '.join(task['name'].split()),description=text,
                 images=images,warnings=list(dict.fromkeys(warnings)))
 

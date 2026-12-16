@@ -16,7 +16,7 @@ from wsgiref.util import FileWrapper
 from .storage import (ROOT, TEMP, ROLES, database, public_user, matches, password, plan,
                       latest, publish, cleanup, catalog, location, Problem)
 from .mdreports import TASK
-from . import media, kitmaterials, kitresume
+from . import attachments, media, kitmaterials, kitresume
 from . import board, planfix, mdreports as md, regression, storage, compact, inbox, quality, taskbook, follows, taskcontext
 
 WEB = ROOT / 'web'
@@ -29,7 +29,7 @@ LINK_BASE = os.getenv('QA_LINK_BASE', '').rstrip('/') if EXTERNAL else ''
 REVISION = os.getenv('QA_REVISION', 'local')
 AUTH_COOKIE = '__Host-ygqa' if EXTERNAL else 'ygqa'
 LIVE_PORT = 18180 if EXTERNAL else (PORT+10000 if PORT<55536 else PORT-10000)
-PUBLIC = {'/ui.js', '/ui.css', '/brand.svg', '/board.js','/board.css','/markdown.js','/markdown.css',
+PUBLIC = {'/attachments.js', '/ui.js', '/ui.css', '/brand.svg', '/board.js','/board.css','/markdown.js','/markdown.css',
           '/quality.js','/quality.css','/taskbook.js','/taskbook.css'}
 MARKDOWN = 'text/markdown; charset=utf-8'
 PLAIN = 'text/plain; charset=utf-8'
@@ -560,6 +560,18 @@ class Request:
                                                  new_report,report_etag))
             if path=='/api/releases' or path.startswith(('/api/releases/','/api/reports/')):
                 return self.documents(db,user)
+            if path=='/api/media/archive' and self.post:
+                return attachments.archive(self,db,user,self.body())
+            if not self.post and attachments.FILES.fullmatch(path):
+                return media.serve_file(self,*attachments.resolve(db,user,path))
+            bug = attachments.BUG.fullmatch(path)
+            if bug and not self.post:
+                check_role(user,'tester','admin')
+                if env.get('HTTP_X_QA')!='1':
+                    raise Problem('Откройте вложения из задачи в QA Hub.',403)
+                if env.get('QUERY_STRING')=='check=1':
+                    return self.respond(attachments.presence(db,int(bug[1]),bug[2],bug[3]))
+                return self.respond(attachments.load(db,user['id'],int(bug[1]),bug[2],bug[3]))
             asset=re.fullmatch(rf'/api/media/({media.REF})',path)
             if asset and not self.post:
                 return media.serve(self,db,user,asset[1])

@@ -2,6 +2,7 @@
 const $ = (s, root=document)=>root.querySelector(s);
 const app=$('#app'), dlg=$('#dialog');
 const paths={
+  paperclip:'M21 11 11 21a6 6 0 0 1-8.5-8.5L13 2a4 4 0 0 1 5.7 5.7L8.5 18a2 2 0 0 1-2.9-2.9L15 5.7',
   copy:'M8 8h12v13H8zM15 5V3H3v13h2',
   taskbook:'M7 5H5a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2V7a2 2 0 0 0-2-2h-2M8 3h8v4H8zM8 13l3 3 5-6',
   bell:'M18 9a6 6 0 0 0-12 0c0 6-2.5 6-2.5 8h17C20.5 15 18 15 18 9M10 20a2.3 2.3 0 0 0 4 0',
@@ -196,33 +197,52 @@ function memberRow(p, pending=false){
   </div>`
 }
 function settings(){
-  const profile=`<section class="box stack account-box">
-    <h2>Мой профиль</h2>
-    <div class="profile">${avatar(me.name)}<div class="account">
-      <h3>${esc(me.name)}</h3><p class="muted">@${esc(me.login)} · ${names[me.role]}</p>
-    </div></div>
+  const current=$('.settings-page')?.dataset;
+  const sections=[['profile','Профиль'],['connections','Подключения']];
+  if(me.role==='admin')sections.push(['team','Команда']);
+  const profile=`<section id="settings-profile" class="box account-box">
+    <div class="between wrapline account-head">
+      <div class="profile">${avatar(me.name)}<div class="account">
+        <h2>${esc(me.name)}</h2><p class="muted">@${esc(me.login)} · ${names[me.role]}</p>
+      </div></div>
+      ${button('password',session.setup?'Задать пароль':'Сменить пароль',null,'text-btn')}
+    </div>
     ${profileFields()}
-    <div class="connection">
-      <p class="muted">${session.external?'Адрес сервиса':'Локальная копия на этом ПК'}</p>
-      <div class="between"><span>${esc(sharedLink('/'))}</span>${button('copy-site','Скопировать адрес','link','small-btn')}</div>
-      ${!session.setup&&editable()?`<p class="muted">Доступ Codex к документам</p>
-      <div class="between wrapline"><span>${session.codexDevices?.length?'Подключено устройств · '+session.codexDevices.length:session.codexCreated?'Ключ активен':'Нет подключений'}</span>
-        ${button('codex-key','Управление',null,'text-btn')}</div>`:''}
-      ${editable()?`<p class="muted">Входящие отчёты</p><a class="text-btn" href="/#inbox">На разборе · ${session.inboxCount||0}</a>`:''}
-    </div>
-    <div class="account-actions">
-      ${button('password',session.setup?'Задать пароль':'Сменить пароль',null,session.setup?'btn primary':'btn')}
-      ${session.setup?'':button('logout','Выйти','logout')}
-    </div>
   </section>`;
-  const team=me.role==='admin'?`<section class="box people">
-    <div class="between wrapline"><h2>Пользователи</h2>${session.setup?'':button('invite','Пригласить','add','btn primary')}</div>
+  const connections=`<section id="settings-connections" class="settings-stack" hidden>
+    <div class="box connection">
+      <div class="between"><div><h3>Адрес сервиса</h3><span class="muted">${esc(sharedLink('/'))}</span></div>
+        ${button('copy-site','Скопировать адрес','link','small-btn')}</div>
+      ${!session.setup&&editable()?`<div class="between"><div><h3>QA Kit</h3>
+        <span class="muted">${session.codexDevices?.length?'Устройств · '+session.codexDevices.length:session.codexCreated?'Ключ активен':'Нет подключений'}</span></div>
+        ${button('codex-key','Управление',null,'text-btn')}</div>`:''}
+      ${editable()?`<div class="between"><h3>Входящие отчёты</h3>
+        <a class="text-btn" href="/#inbox">На разборе · ${session.inboxCount||0}</a></div>`:''}
+    </div>
+    ${planfixSettings()}
+  </section>`;
+  const team=me.role==='admin'?`<section id="settings-team" class="box people" hidden>
+    <div class="between wrapline"><h2>Пользователи · ${people.length}</h2>${session.setup?'':button('invite','Пригласить','add','btn primary')}</div>
     <p class="muted">Участники видят все подключённые релизы, отчёты и вложения.</p>
-    ${session.setup?'<p class="info">Задайте пароль владельца, чтобы включить вход по логину и добавлять коллег.</p>':''}
+    ${session.setup?'<p class="info">Задайте пароль владельца, чтобы приглашать коллег.</p>':''}
     ${people.map(p=>memberRow(p)).join('')}
     ${invites.map(p=>memberRow(p,true)).join('')}
   </section>`:'';
-  shell('settings',`<div class="settings-page">${title('Настройки')}<div class="columns">${profile}${planfixSettings()}${team}</div></div>`)
+  shell('settings',`<div class="settings-page" data-owner="${me.id}">${title('Настройки')}
+    <div class="settings-tabs" role="group" aria-label="Раздел настроек">
+      ${sections.map(([id,name])=>`<button type="button" data-section="${id}" aria-controls="settings-${id}">${name}</button>`).join('')}
+    </div>${profile}${connections}${team}</div>`);
+  const page=$('.settings-page');
+  const show=section=>{
+    page.dataset.section=section;
+    for(const tab of page.querySelectorAll('.settings-tabs button')){
+      const active=tab.dataset.section===section;
+      tab.setAttribute('aria-pressed',String(active));
+      $('#settings-'+tab.dataset.section).hidden=!active
+    }
+  };
+  for(const tab of page.querySelectorAll('.settings-tabs button'))tab.onclick=()=>show(tab.dataset.section);
+  show(current?.owner===String(me.id)&&sections.some(([id])=>id===current.section)?current.section:'profile')
 }
 function codexDialog(){
   const active=!!session.codexCreated;
@@ -360,6 +380,10 @@ async function act(b){
   if(type==='profile')openMenu(b);
   if(type==='planfix-copy')return copyIssue(b);
   if(type==='copy-screenshot')return copyScreenshot(b);
+  if(type==='media-archive'){
+    const files=[...b.closest('.issue-assets').querySelectorAll('a[download]')].map(a=>({url:a.getAttribute('href')}));
+    return downloadArchive(b,b.dataset.prefix,files,toast)
+  }
   if(type==='employee')return employeeDialog(people.find(p=>p.id===Number(b.dataset.uid)));
   if(type==='history')historyPanel(byTask(b.dataset.task));
   if(type==='upload')showUpload();

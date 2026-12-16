@@ -596,3 +596,17 @@ class MarkdownTests(unittest.TestCase):
         self.c.request(video['url'],None,416,{'HTTP_RANGE':'bytes=250-'})
         self.assertEqual(self.c.request(QA),raw)
         self.assertNotIn('base64',self.c.request(BASE+'plan.md').decode())
+        import io, zipfile
+        files=[m['url'] for m in issue['media']]
+        archive=dict(prefix='bug-qa-1-1',files=files)
+        client.request('/api/media/archive',archive,401)
+        client.request('/api/media/archive',archive,403,key)
+        with zipfile.ZipFile(io.BytesIO(self.c.request('/api/media/archive',archive))) as bundle:
+            self.assertEqual(bundle.read('bug-qa-1-1-01.png'),base64.b64decode(png))
+            self.assertEqual(bundle.read('bug-qa-1-1-02.webm'),webm)
+        with storage.database() as db:
+            db.execute("INSERT OR REPLACE INTO qa_evidence VALUES(800,?,1,'test','pf-task-42')",(result['id'],))
+        linked=self.c.request('/api/board/800/901')['tasks'][0]
+        self.assertFalse(linked['issues'])
+        self.assertEqual(linked['planfixIssues'][0]['media'],issue['media'])
+        self.assertFalse(linked['planfixIssues'][1].get('media'))

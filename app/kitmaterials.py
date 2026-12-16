@@ -39,7 +39,7 @@ def describe(db,row):
     return {**dict(row),'images':[dict(im) for im in images]}
 
 
-def store(db,uid,rid,task,tag,images):
+def store(db,uid,rid,task,tag,images,*,bug=None):
     # Only after the network reads. Never hold SQLite's writer lock while fetching Planfix.
     db.execute('BEGIN IMMEDIATE')
     owner = db.execute("SELECT 1 FROM users WHERE id=? AND active=1 AND role IN ('tester','admin')",(uid,)).fetchone()
@@ -50,11 +50,15 @@ def store(db,uid,rid,task,tag,images):
         raise Problem('Состав релиза изменился. Обновите задачу.',409)
     now = int(time.time())
     ref = secrets.token_hex(16)
-    row = dict(ref=ref,rid=rid,task=task,tag=tag,expires=now+TTL)
+    row = dict(ref=ref,rid=rid,task=task,tag=tag,expires=now+(1800 if bug else TTL))
     if db.execute('SELECT COUNT(*) FROM kit_sets WHERE uid=? AND expires>?',(uid,now)).fetchone()[0]>=MAX_SETS:
         raise Problem('Слишком много запросов с материалами. Повторите позже.',429)
     db.execute('INSERT INTO kit_sets(ref,uid,rid,task,tag,expires) VALUES(:ref,:uid,:rid,:task,:tag,:expires)',
                dict(row,uid=uid))
+    if bug:
+        from .attachments import require_bug
+        require_bug(db,rid,task,bug)
+        db.execute('INSERT INTO bug_media(ref,bug) VALUES(?,?)',(ref,bug))
     for i,(name,mime,digest,raw) in enumerate(images,1):
         db.execute('INSERT INTO kit_images(ref,id,name,mime,size,sha256) VALUES(?,?,?,?,?,?)',
                    (ref,f'IMG-{i:02}',name,mime,len(raw),digest))
@@ -82,7 +86,8 @@ def serve(request,db,uid,ref,image):
     db.execute('BEGIN')
     row = db.execute('''SELECT s.ref,s.rid,s.task,s.tag,s.expires FROM kit_sets s
                         JOIN releases r ON r.id=s.rid AND r.tag=s.tag
-                        WHERE s.ref=? AND s.uid=? AND s.expires>?''',(ref,uid,int(time.time()))).fetchone()
+                        WHERE s.ref=? AND s.uid=? AND s.expires>?
+                        AND NOT EXISTS(SELECT 1 FROM bug_media b WHERE b.ref=s.ref)''',(ref,uid,int(time.time()))).fetchone()
     if not row:
         raise unavailable()
     members = db.execute('SELECT items FROM releases WHERE id=?',(row['rid'],)).fetchone()

@@ -13,9 +13,8 @@ function autoFollowField(){
   const {employee,enabled}=session.autoFollow||{};
   return `<div class="auto-follow"><label class="pref-switch">Автоподписка на задачи
     <input type="checkbox" role="switch" name="autoSubscribe" ${!employee?'disabled':''} ${enabled?'checked':''}></label>
-    <p class="muted">${employee?`Planfix · ${esc(employee)}. Назначенные вам тесты добавят основные задачи на дашборд. При отключении останутся ручные подписки.`:
-      me.role==='admin'?'Привяжите свой профиль к сотруднику Planfix.':'Попросите администратора привязать ваш профиль к сотруднику Planfix.'}</p>
-    ${!employee&&me.role==='admin'?employeeLink(me):''}</div>`
+    ${employee?`<p class="muted">Назначенные тесты из Planfix · ${esc(employee)}</p>`:
+      me.role==='admin'?employeeLink(me):'<p class="muted">Попросите администратора связать профиль с Planfix.</p>'}</div>`
 }
 
 async function employeeDialog(person){
@@ -337,6 +336,7 @@ function bookBugGroups(t){
         return `<details><summary>${esc(b.code)} · ${esc(b.title)}</summary>
           <p>${esc(b.description||'В снимке нет описания.')}</p>
           ${id?pfButton(id,'Открыть в Planfix'):''}
+          ${id&&editable()||b.media?.length?mediaButton(id||b.key,b.media?.length):''}
           ${(b.reports||[]).map(r=>`<a class="pf-link" href="${link(r)}">Отчёт QA v${r.version}</a>`).join('')}</details>`
       }).join('')}</section>`).join('')||'<p class="muted">Багов в текущем снимке нет.</p>'}
   </section>`
