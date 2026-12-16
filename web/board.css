@@ -196,6 +196,11 @@ main.wrap:has(>.dashboard){padding-top:18px;--release-header-space:238px}
 .issue-row strong,.check-line strong{font-weight:600}
 .issue-row>.stack{margin:14px 0 4px 30px;color:var(--dim)}
 .issue-row[open] summary .disclosure{transform:rotate(180deg)}
+.issue-review{justify-self:start;min-height:32px}
+.issue-review[data-action=dismiss]{color:#b12b41}
+.removed-issues{margin-top:15px;color:var(--muted);overflow-wrap:anywhere}
+.removed-issues .between{padding-top:10px;gap:6px}
+.removed-issues span{min-width:0}
 .outcomes{display:flex;gap:5px;flex-wrap:wrap;margin-top:7px}
 .test-cell{font-size:12px;background:#eef1f6;color:#546584;padding:4px 7px;border-radius:6px}
 .test-cell.pass{color:#06704f;background:#e7f7f0}

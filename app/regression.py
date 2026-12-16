@@ -68,10 +68,12 @@ def _outside(item):
 
 
 @lru_cache(maxsize=32)
-def _qa_inputs(tid,tag,path):
+def _qa_inputs(tid,tag,path,hidden=()):
     data=md.registry(path) if path else {'issues':[],'checks':[]}
     primary,extra=[],[]
-    for issue in data['issues']:
+    for number,issue in enumerate(data['issues'],1):
+        if number in hidden:
+            continue
         (extra if _outside(issue) or not _belongs(issue,tid,tag) else primary).append(issue)
     # A side observation on a regular criterion does not cancel another, direct bug.
     other_refs={str(i['criterion']) for i in extra if i.get('criterion')}
@@ -87,7 +89,8 @@ def _qa_inputs(tid,tag,path):
 
 
 def _task_inputs(task,tag,report,path):
-    checks,notes,other_names,filtered=_qa_inputs(task['id'],tag,path)
+    hidden=tuple((report or {}).get('dismissed',[]))
+    checks,notes,other_names,filtered=_qa_inputs(task['id'],tag,path,hidden)
     # Match only a complete title inside this task, never a fragment in a description.
     bugs=[]
     for n,bug in enumerate(task['planfixIssues'],1):
@@ -141,6 +144,8 @@ def source(board,inputs):
         bugs=[b for _,b in item.bugs]
         if item.filtered:
             report_id=('direct',report_id)
+            if item.report and item.report.get('dismissed'):
+                report_id=(*report_id,item.report['dismissed'])
             bugs=item.bugs
         items.append((t['id'],t['name'],t['treeLoaded'],bugs,report_id))
     return digest(json.dumps([board['tag'],sorted(items)],sort_keys=True))

@@ -16,7 +16,7 @@ from wsgiref.util import FileWrapper
 from .storage import (ROOT, TEMP, DATA, ROLES, database, public_user, matches, password, plan,
                       latest, publish, cleanup, catalog, location, Problem)
 from .reports import TASK, report_csp
-from . import board, planfix, mdreports as md, regression
+from . import board, planfix, mdreports as md, regression, storage, compact
 
 WEB = ROOT / 'web'
 PORT = int(os.getenv('QA_PORT', '8180'))
@@ -63,10 +63,59 @@ def uid_key(token):
     return sha256(token.encode()).hexdigest()
 
 
+def start_pair(db,args,origin):
+    digest=args.get('digest')
+    if not isinstance(digest,str) or not re.fullmatch('[a-f0-9]{64}',digest):
+        raise Problem('Нужен SHA-256 одноразового ключа устройства.')
+    db.execute('BEGIN IMMEDIATE')
+    now=int(time.time())
+    db.execute('DELETE FROM codex_pending WHERE expires<=?',(now,))
+    if db.execute('SELECT COUNT(*) FROM codex_pending').fetchone()[0]>=128:
+        raise Problem('Слишком много запросов подключения. Повторите позже.',429)
+    request=secrets.token_urlsafe(24)
+    code=secrets.token_hex(4).upper()
+    try:
+        db.execute('INSERT INTO codex_pending VALUES(?,?,?,?)',(request,digest,code,now+180))
+    except sqlite3.IntegrityError:
+        raise Problem('Для каждой попытки нужен новый ключ.',409) from None
+    return dict(url=origin+'/#codex='+request,code=code,expiresIn=180,interval=3)
+
+
+def pair_device(db,user,args):
+    action=args.get('action')
+    if action=='disconnect':
+        if type(args.get('id'))!=int or not db.execute(
+                'DELETE FROM codex_devices WHERE uid=? AND id=?',(user['id'],args['id'])).rowcount:
+            raise Problem('Устройство не найдено.',404)
+        return {'ok':True}
+    request=args.get('request')
+    if not isinstance(request,str) or not re.fullmatch('[A-Za-z0-9_-]{32}',request):
+        raise Problem('Некорректная ссылка подключения.')
+    db.execute('BEGIN IMMEDIATE')
+    now=int(time.time())
+    pending=db.execute('SELECT * FROM codex_pending WHERE request=? AND expires>?',(request,now)).fetchone()
+    if not pending:
+        raise Problem('Ссылка уже использована или истекла. Запустите подключение в QA Kit ещё раз.',410)
+    if action=='inspect':
+        return dict(code=pending['code'],expires=pending['expires'])
+    db.execute('DELETE FROM codex_pending WHERE request=?',(request,))
+    if action=='approve':
+        if args.get('code')!=pending['code']:
+            raise Problem('Код подключения изменился.',409)
+        if db.execute('SELECT 1 FROM codex_keys WHERE digest=? UNION ALL SELECT 1 FROM codex_devices WHERE digest=?',
+                      (pending['digest'],pending['digest'])).fetchone():
+            raise Problem('Ключ уже используется. Начните новое подключение.',409)
+        db.execute('INSERT INTO codex_devices(uid,digest,code,created) VALUES(?,?,?,?)',
+                   (user['id'],pending['digest'],pending['code'],now))
+    return {'ok':True}
+
+
 def codex_key(db,user,args):
     check_role(user,'tester','admin')
     if not user['secret']:
         raise Problem('Сначала задайте пароль учётной записи.',403)
+    if args.get('action') in ('inspect','approve','decline','disconnect'):
+        return pair_device(db,user,args)
     if args.get('action')=='revoke':
         db.execute('DELETE FROM codex_keys WHERE uid=?',(user['id'],))
         return {'ok':True}
@@ -83,7 +132,8 @@ def codex_key(db,user,args):
 
 def codex_user(db,token):
     if re.fullmatch(r'codex_[A-Za-z0-9_-]{43}',token):
-        row=db.execute("""SELECT u.id FROM codex_keys k JOIN users u ON u.id=k.uid
+        row=db.execute("""SELECT u.id FROM (SELECT digest,uid FROM codex_keys UNION ALL
+                          SELECT digest,uid FROM codex_devices) k JOIN users u ON u.id=k.uid
                           WHERE k.digest=? AND u.active=1 AND u.role IN ('tester','admin')""",
                        (uid_key(token),)).fetchone()
         if row:
@@ -243,15 +293,18 @@ def finish(db, user, args, cancel=False):
     return {'ok': True}
 
 
-def report_etag(row):
-    return f'"report-{row["id"]}"'
+def report_etag(db,row):
+    hidden=storage.dismissed(db,row['id'])
+    suffix='-'+uid_key(str(hidden))[:16] if hidden else ''
+    return f'"report-{row["id"]}{suffix}"'
 
 
 def new_report(db,user,task,raw,confirmed,match=None,create=None):
     info=md.extract(raw,task)
-    db.execute('BEGIN IMMEDIATE')
+    if not db.in_transaction:
+        db.execute('BEGIN IMMEDIATE')
     current=latest(db,task)
-    if (match is not None and (not current or match!=report_etag(current))) or (
+    if (match is not None and (not current or match!=report_etag(db,current))) or (
             create is not None and (create!='*' or current)):
         raise Problem('Отчёт уже изменился. Получите последнюю редакцию и сверьте изменения.',409)
     action,previous=plan(db,info,user)
@@ -317,9 +370,9 @@ class Request:
         self.start(f'{status} {HTTPStatus(status).phrase}', self.headers)
         return body
 
-    def body(self):
+    def body(self,limit=16384):
         size = int(self.env.get('CONTENT_LENGTH') or 0)
-        if not 0 <= size <= 16384:
+        if not 0 <= size <= limit:
             raise Problem('Слишком большой запрос.', 413)
         try:
             obj = json.loads(self.env['wsgi.input'].read(size) or b'{}')
@@ -403,6 +456,12 @@ class Request:
                 raise Problem('Отклонён запрос с другого сайта.',403)
             with database() as db:
                 return self.documents(db,codex_user(db,token))
+        if self.post and path=='/api/codex/pair':
+            if (env.get('HTTP_X_QA_PAIR')!='1' or env.get('HTTP_ORIGIN') or env.get('HTTP_COOKIE') or
+                    env.get('CONTENT_TYPE','').split(';')[0].strip()!='application/json'):
+                raise Problem('Начните подключение из QA Kit.',403)
+            with database() as db:
+                return self.respond(start_pair(db,self.body(),origin))
         if self.post and (env.get('HTTP_ORIGIN') != origin or env.get('HTTP_X_QA') != '1'):
             raise Problem('Отклонён запрос с другого сайта.', 403)
         if not self.post:
@@ -443,6 +502,8 @@ class Request:
                 args = self.body()
                 if path == '/api/codex':
                     return self.respond(codex_key(db,user,args))
+                if path == '/api/qa-issue':
+                    return self.respond(board.review_issue(db,user,args))
                 if path == '/api/profile':
                     return self.respond(board.profile(db,user['id'],args))
                 if path == '/api/sync':
@@ -467,7 +528,10 @@ class Request:
             else:
                 if path == '/api/me':
                     key=db.execute('SELECT created FROM codex_keys WHERE uid=?',(user['id'],)).fetchone()
+                    devices=[dict(d) for d in db.execute(
+                        'SELECT id,code,created FROM codex_devices WHERE uid=? ORDER BY id DESC',(user['id'],))]
                     return self.respond(dict(user=public_user(user),setup=local_setup,external=bool(EXTERNAL),
+                                             codexDevices=devices,
                                              codexCreated=key[0] if key else None,
                                              planfix=PLANFIX,linkBase=LINK_BASE,connected=planfix.enabled(),
                                              preferences=board.preferences(db,user['id']),releases=board.releases(db),
@@ -507,6 +571,10 @@ class Request:
     def documents(self,db,user):
         # This is the entire allowlist for X-QA-Codex, even when cookies are also sent.
         path,env=self.path,self.env
+        brief=re.fullmatch(r'/api/releases/([1-9]\d{0,9})/tasks/([1-9]\d{0,9})/(brief|observations)',path)
+        run=re.fullmatch(r'/api/releases/([1-9]\d{0,9})/regression/(plan|results)\.json',path)
+        if brief or run:
+            return self.compact_document(db,user,brief,run)
         if not self.post:
             if path=='/api/releases':
                 return self.respond(dict(releases=[dict(id=r['id'],tag=r['tag']) for r in board.releases(db)]))
@@ -529,15 +597,59 @@ class Request:
                 raise Problem('Версии доступны только для чтения.',405)
             result=new_report(db,user,task,self.read_md(),env.get('HTTP_X_QA_RETEST')=='1',
                               env.get('HTTP_IF_MATCH'),env.get('HTTP_IF_NONE_MATCH'))
-            result['url']=f"/reports/{task}/v{result['version']}/r{result['rev']}"
-            self.headers.append(('ETag',report_etag(result)))
-            return self.respond(result)
+            return self.report_response(db,task,result)
+        db.execute('BEGIN')
         row=db.execute('SELECT * FROM reports WHERE task=? AND version=? AND rev=?',
                        (task,version,rev)).fetchone() if version else latest(db,task)
         if not row or not location(row['sha']).is_file():
             raise Problem('Отчёт не найден.',404)
-        self.headers.append(('ETag',report_etag(row)))
-        return self.send_md(md.render(location(row['sha']),json.loads(row['payload'])))
+        self.headers.append(('ETag',report_etag(db,row)))
+        return self.send_md(md.render(location(row['sha']),json.loads(row['payload']),storage.dismissed(db,row['id'])))
+
+    def report_response(self,db,task,result):
+        result['url']=f"/reports/{task}/v{result['version']}/r{result['rev']}"
+        self.headers.append(('ETag',report_etag(db,result)))
+        return self.respond(result)
+
+    def compact_document(self,db,user,brief,run):
+        rid=int((brief or run)[1])
+        if self.post!=((brief or run).groups()[-1] in ('observations','results')):
+            raise Problem('Метод не поддерживается.',405)
+        query=parse_qs(self.env.get('QUERY_STRING',''),keep_blank_values=True)
+        param='bug' if brief else 'item'
+        if query and (self.post or set(query)!={param} or len(query[param])!=1 or not query[param][0]):
+            raise Problem('Некорректные параметры документа.')
+        selector=query.get(param,[None])[0]
+        if self.post:
+            check_role(user,'tester','admin')
+            if self.env.get('CONTENT_TYPE','').split(';')[0].strip().lower()!='application/json':
+                raise Problem('Используйте application/json.',415)
+            args=self.body(md.LIMIT)
+            match=self.env.get('HTTP_IF_MATCH')
+            if not match:
+                raise Problem('Получите актуальный ETag перед публикацией.',409)
+        db.execute('BEGIN IMMEDIATE' if self.post else 'BEGIN')
+        if brief:
+            task=brief[2]
+            ref,path,tag=compact.selected_report(db,rid,task)
+            etag=report_etag(db,ref)
+            if self.post:
+                if args.get('tag')!=tag or match!=etag:
+                    raise Problem('Релиз или редакция отчёта изменились.',409)
+                raw=compact.observations(ref,path,tag,args.get('entries'))
+                return self.report_response(db,task,new_report(db,user,task,raw,False,match))
+            self.headers.append(('ETag',etag))
+            return self.respond(compact.brief(ref,path,tag,selector))
+        data=board.build(db,rid)
+        plan,etag,stale=regression.access(db,data,'plan')
+        if self.post:
+            if stale or match!=etag or args.get('tag')!=data['tag']:
+                raise Problem('Релиз или план изменились. Сверьте план.',409)
+            raw=compact.result_text(plan,rid,args.get('entries'))
+            return self.respond(regression.access(db,data,'results',raw,user,match))
+        items=compact.plan_items(plan,data,selector)
+        self.headers.extend([('ETag',etag),('X-Plan-Stale',str(int(stale)))])
+        return self.respond(dict(rid=rid,tag=data['tag'],stale=stale,items=items))
 
 
 def app(env, start):

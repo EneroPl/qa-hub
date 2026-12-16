@@ -1,4 +1,5 @@
 import json
+import secrets
 import tempfile
 import unittest
 from pathlib import Path
@@ -11,6 +12,8 @@ REPORT=(Path(__file__).resolve().parents[1]/'examples/task-901.md').read_bytes()
 MD={'CONTENT_TYPE':'text/markdown; charset=utf-8'}
 BASE='/api/releases/800/regression/'
 QA='/api/reports/901.md'
+TASK_API='/api/releases/800/tasks/901/'
+JSON={'CONTENT_TYPE':'application/json'}
 
 
 class MarkdownTests(unittest.TestCase):
@@ -41,6 +44,148 @@ class MarkdownTests(unittest.TestCase):
         text=self.c.request(BASE+'plan.md')
         self.assertIn('text/markdown',self.c.headers['Content-Type'])
         return text,{**MD,'HTTP_IF_MATCH':self.c.headers['ETag']}
+
+    def test_pairing_requires_interactive_approval_and_separate_revocation(self):
+        self.c.request('/api/password',dict(password='test-password'))
+        existing=self.c.request('/api/codex',dict(action='create'))['token']
+        guest=Browser(self)
+        def start():
+            token='codex_'+secrets.token_urlsafe(32)
+            head={**JSON,'HTTP_X_QA_PAIR':'1','HTTP_ORIGIN':None,'HTTP_X_QA':None}
+            result=guest.request('/api/codex/pair',dict(digest=server.uid_key(token)),headers=head)
+            self.assertNotIn(token,str(result))
+            return {'HTTP_X_QA_CODEX':token},result['url'].split('#codex=')[1],result['code']
+        key,pair,code=start()
+        guest.request('/api/releases',None,401,key)
+        grant=dict(action='approve',request=pair,code=code)
+        guest.request('/api/codex',grant,401)
+        self.c.request('/api/codex',grant,403,{'HTTP_ORIGIN':'https://example.org'})
+        self.c.request('/api/codex',{**grant,'code':'incorrect'},409)
+        self.assertEqual(self.c.request('/api/codex',dict(action='inspect',request=pair))['code'],code)
+        self.c.request('/api/codex',grant)
+        self.c.request('/api/codex',grant,410)
+        guest.request('/api/releases',headers=key)
+        guest.request('/api/me',None,403,key)
+        device=self.c.request('/api/me')['codexDevices'][0]
+        self.assertEqual(set(device),{'id','code','created'})
+        self.c.request('/api/codex',dict(action='disconnect',id=device['id']))
+        guest.request('/api/releases',None,401,key)
+        guest.request('/api/releases',headers={'HTTP_X_QA_CODEX':existing})
+        key,pair,code=start()
+        self.c.request('/api/codex',dict(action='decline',request=pair))
+        self.c.request('/api/codex',dict(action='approve',request=pair,code=code),410)
+        guest.request('/api/releases',None,401,key)
+        key,pair,code=start()
+        with storage.database() as db:
+            db.execute('UPDATE codex_pending SET expires=0')
+        self.c.request('/api/codex',dict(action='approve',request=pair,code=code),410)
+        key,pair,code=start()
+        self.c.request('/api/codex',dict(action='approve',request=pair,code=code))
+        self.c.request('/api/password',dict(old='test-password',password='test-password-changed'))
+        guest.request('/api/releases',None,401,key)
+
+    def test_dismiss_restore_changes_board_regression_and_api(self):
+        self.c.request(QA,REPORT,headers=MD)
+        old=self.c.headers['ETag']
+        before,headers=self.get_plan()
+        self.c.request(BASE+'plan.md',before,headers=headers)
+        read=lambda:self.c.request('/api/board/800/901')['tasks'][0]
+        task=read()
+        args=dict(task='901',release=800,action='dismiss',key=task['issues'][0]['key'])
+        endpoint='/api/qa-issue'
+        self.c.request(endpoint,{**args,'key':'pf-task-42'},422)
+        self.c.request(endpoint,{**args,'task':'902'},404)
+        self.c.request(endpoint,{**args,'key':'12-3'},409)
+        self.c.request(endpoint,args)
+        self.c.request(endpoint,args,409)
+        after=read()
+        self.assertEqual(after['issues'],[])
+        self.assertEqual(after['removedIssues'],task['issues'])
+        self.assertEqual(after['report']['bugs'],0)
+        self.assertEqual(after['planfixIssues'],task['planfixIssues'])
+        self.assertEqual(after['readiness'],task['readiness'])
+        self.assertNotIn(b'BUG-01',self.c.request(QA))
+        self.assertNotEqual(self.c.headers['ETag'],old)
+        self.c.request(QA,REPORT,409,{**MD,'HTTP_IF_MATCH':old})
+        self.assertNotIn(b'BUG-01',self.get_plan()[0])
+        self.assertEqual(self.c.headers['X-Plan-Stale'],'1')
+        self.assertEqual(self.c.request(TASK_API+'brief')['bugs'],[])
+        self.c.request(TASK_API+'brief',None,404,{'QUERY_STRING':'bug=BUG-01'})
+        self.assertEqual(self.c.request('/file/1/download'),REPORT)
+        self.c.request(endpoint,{**args,'action':'restore'})
+        self.assertEqual(self.c.request(QA),REPORT)
+        self.assertEqual(read()['issues'],task['issues'])
+        self.c.request('/api/password',dict(password='test-password'))
+        cred=dict(login='viewer',password='test-password')
+        self.c.request('/api/users',dict(**cred,name='Viewer',role='viewer'))
+        viewer=Browser(self)
+        viewer.request('/api/login',cred)
+        viewer.request(endpoint,args,403)
+        key=self.c.request('/api/codex',dict(action='create'))['token']
+        self.c.request(endpoint,args,403,{'HTTP_X_QA_CODEX':key})
+
+    def test_retest_and_summary_api(self):
+        self.c.request(QA,REPORT,headers=MD)
+        self.c.request('/api/password',dict(password='test-password'))
+        key=self.c.request('/api/codex',dict(action='create'))['token']
+        client=Browser(self)
+        h={**JSON,'HTTP_X_QA_CODEX':key,'HTTP_ORIGIN':None,'HTTP_X_QA':None}
+        info=client.request(TASK_API+'brief',headers=h)
+        self.assertEqual(info['bugs'][0]['id'],'BUG-01')
+        self.assertNotIn('summary',info['bugs'][0])
+        h['HTTP_IF_MATCH']=client.headers['ETag']
+        detail=client.request(TASK_API+'brief',headers={**h,'QUERY_STRING':'bug=BUG-01'})
+        self.assertEqual(detail['check']['cells']['mobile'],'fail')
+        entry=dict(bug='BUG-01',platform='mobile',build='A',note='One\\nline',status='Повторяется')
+        url=TASK_API+'observations'
+        data=dict(tag='v2.10.0',entries=[entry])
+        client.request(url,{**data,'tag':'v1.0'},409,h)
+        for item in [dict(platform='pc'),dict(bug='OTHER'),dict(status='invented'),dict(time='invalid')]:
+            client.request(url,{**data,'entries':[{**entry,**item}]},422,h)
+        result=client.request(url,data,headers=h)
+        self.assertEqual(result['url'],'/reports/901/v1/r2')
+        client.request(url,data,409,h)
+        self.assertIn('Ретест · ',self.c.request(QA).decode())
+        self.assertEqual(self.c.request('/api/reports/901/v1/r1.md'),REPORT)
+        for run in [1,2]:
+            plan=client.request(BASE+'plan.json',headers=h)
+            self.assertEqual(len(plan['items']),3)
+            h['HTTP_IF_MATCH']=client.headers['ETag']
+            detail=client.request(BASE+'plan.json',headers={**h,'QUERY_STRING':'item='+plan['items'][0]['id']})
+            self.assertEqual(len(detail['items']),1)
+            self.assertIn('Двойная встреча',detail['items'][0]['detail'])
+            self.assertEqual(h['HTTP_IF_MATCH'],self.get_plan()[1]['HTTP_IF_MATCH'])
+            entries=[dict(id=i['id'],status='pass',note='ok') for i in plan['items']]
+            out=BASE+'results.json'
+            payload=dict(tag=plan['tag'],entries=entries)
+            for bad in [entries[:-1],entries+[entries[0]],entries+[dict(id='test',status='pass',note='bad')]]:
+                client.request(out,{**payload,'entries':bad},422,h)
+            client.request(out,{**payload,'tag':'v1.2.3'},409,h)
+            self.assertEqual(client.request(out,payload,headers=h)['rev'],run)
+            client.request(out,payload,409,h)
+            self.assertEqual(self.c.request(BASE+'results.md').count(b'  > ok'),3)
+
+    def test_qa_dismissal_survives_an_unrelated_retest(self):
+        report=REPORT+'''
+## Баг BUG-02 · Новый
+- Проверка: CAL-01
+- Описание: Другой дефект
+'''.encode()
+        self.c.request(QA,report,headers=MD)
+        self.c.request('/api/qa-issue',dict(task='901',release=800,action='dismiss',key='1-1'))
+        self.c.request(TASK_API+'brief')
+        h={**JSON,'HTTP_IF_MATCH':self.c.headers['ETag']}
+        entry=dict(bug='BUG-01',platform='mobile',build='A',status='Исправлен',note='OK')
+        self.c.request(TASK_API+'observations',dict(tag='v2.10.0',entries=[entry]),422,h)
+        entry['bug']='BUG-02'
+        self.c.request(TASK_API+'observations',dict(tag='v2.10.0',entries=[entry]),headers=h)
+        self.assertNotIn(b'BUG-01',self.c.request(QA))
+        self.assertIn(b'BUG-02',self.c.request(QA))
+        current=self.c.request('/api/board/800/901')['tasks'][0]
+        self.assertEqual(current['report']['bugs'],1)
+        self.assertEqual(current['removedIssues'][0]['key'],'2-1')
+        self.c.request('/api/qa-issue',dict(task='901',release=800,action='restore',key='2-1'))
+        self.assertIn(b'BUG-01',self.c.request(QA))
 
     def test_codex_documents_without_session(self):
         self.c.request('/api/password',dict(password='test-pass-only'))
@@ -405,5 +550,9 @@ class MarkdownTests(unittest.TestCase):
             storage.publish(db,src,reports.extract(src,'901-Report-v1.html'))
         self.assertIn('Зайти',self.c.request(QA).decode())
         self.assertIn('Повтор',self.get_plan()[0].decode())
+        self.assertEqual(self.c.request('/file/1/download'),src.read_bytes())
+        self.c.request('/api/qa-issue',dict(task='901',release=800,action='dismiss',key='1-1'))
+        self.assertNotIn('## Баг ID',self.c.request(QA).decode())
+        self.assertIn('Зайти',self.c.request(QA).decode())
         self.assertEqual(self.c.request('/file/1/download'),src.read_bytes())
         self.c.request('/api/preview',src.read_bytes(),400,{'HTTP_X_REPORT_NAME':'901-Report-v1.html'})

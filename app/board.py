@@ -55,6 +55,29 @@ def details(path):
     return issues, checks
 
 
+def review_issue(db,user,args):
+    """Dismiss or restore only a real QA issue in the currently selected report."""
+    if user['role'] not in ('admin','tester'):
+        raise Problem('Удалять баги могут тестировщики и администраторы.',403)
+    rid,tid,key=args.get('release'),args.get('task'),args.get('key')
+    if (type(rid)!=int or not isinstance(tid,str) or not tid.isdecimal() or
+            not isinstance(key,str) or not re.fullmatch(r'[1-9]\d{0,18}-[1-9]\d{0,8}',key)
+            or args.get('action') not in ('dismiss','restore')):
+        raise Problem('Выберите баг из отчёта QA.',422)
+    db.execute('BEGIN IMMEDIATE')
+    task=build(db,rid,tid)['tasks'][0]
+    remove=args['action']=='dismiss'
+    collection=task['issues'] if remove else task.get('removedIssues',[])
+    if not any(i['key']==key for i in collection):
+        raise Problem('Список багов изменился. Обновите задачу.',409)
+    report,index=map(int,key.split('-'))
+    if remove:
+        db.execute('INSERT INTO dismissed_issues VALUES(?,?,?,unixepoch())',(report,index,user['id']))
+    else:
+        db.execute('DELETE FROM dismissed_issues WHERE report=? AND item=?',(report,index))
+    return dict(ok=True)
+
+
 def report_for(group, tag, unique):
     if group:
         for item in group['history']:
@@ -152,13 +175,16 @@ def build(db, rid, only=None):
             continue
         group = records.get(task)
         report = report_for(group,r['tag'],task not in other)
-        issues, checks = [], []
+        issues, checks, removed = [], [], []
         if report:
             sha = db.execute('SELECT sha FROM reports WHERE id=?',(report['id'],)).fetchone()[0]
             path = location(sha)
             if path.is_file():
                 bugs, checks = details(path)
-                issues = [{**bug,'key':str(report['id'])+'-'+bug['key']} for bug in bugs]
+                hidden=set(report.get('dismissed',[]))
+                for bug in bugs:
+                    target=removed if int(bug['key']) in hidden else issues
+                    target.append({**bug,'key':str(report['id'])+'-'+bug['key']})
             else:
                 report = None
         item = dict(id=task, name=source['name'], status=source['status'], updated=source['updated'],
@@ -166,8 +192,14 @@ def build(db, rid, only=None):
                     **planfix_summary(source, bool(only)))
         if only:
             item['checks'] = checks
+            if removed:
+                item['removedIssues']=removed
         tasks.append(item)
     result = dict(tasks=tasks,synced=r['synced'],error=r['error'],tag=r['tag'],status=r['status'],id=rid)
+    reused=[source['emptyListsAsOf'] for tid,source in members.items()
+            if (not only or tid==only) and source.get('emptyListsAsOf')]
+    if reused:
+        result['emptyListsAsOf']=min(reused)
     if not only:
         result['regression'] = regression.summary(db,result,records)
         result['columns'] = dict(tasks=sorted(task_statuses),bugs=sorted(bug_statuses))

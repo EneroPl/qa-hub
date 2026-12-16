@@ -139,10 +139,27 @@ def registry(path):
     return {'checks':[],'issues':[]}
 
 
-def render(path, report):
+def visible_text(text,hidden):
+    if not hidden:
+        return text
+    result=[]
+    skip=False
+    index=0
+    for line in text.split('\n'):
+        section=PART.fullmatch(line)
+        if section:
+            if section[1]!='Проверка':
+                index+=1
+            skip=section[1]=='Баг' and index in hidden
+        if not skip:
+            result.append(line)
+    return '\n'.join(result).rstrip()+'\n'
+
+
+def render(path, report,hidden=()):
     """Serve the exact Markdown input or a text projection of a historical QA registry."""
     if report.get('format')=='md':
-        return decode(path.read_bytes())
+        return visible_text(decode(path.read_bytes()),hidden)
     data=registry(path)
     lines=['# QA · '+report['title'],'',f"- Задача: {report['task']}",f"- Версия: {report['version']}"]
     def add(label,value):
@@ -162,7 +179,9 @@ def render(path, report):
         for p,v in cells(c):
             if v.get('detail'):
                 lines.append(f"> {p} · {safe(v['detail'],4000)}")
-    for i in data['issues']:
+    for n,i in enumerate(data['issues'],1):
+        if n in hidden:
+            continue
         kind='Техническое' if i.get('technical') else 'Попутно' if i.get('incidental') else 'Баг'
         lines.extend(['',f"## {kind} {i['id']} · {i.get('title') or i['id']}"])
         for label,k in [('Описание','summary'),('Проверка','criterion'),('Важность','severity'),('Приоритет','priority')]:

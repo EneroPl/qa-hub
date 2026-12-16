@@ -298,6 +298,7 @@ async function run() {
     await page.locator('.m-open').click();
     await page.locator('.ticket[data-issue="pf-task-46"]').waitFor();
     const bugLabels=await labels();
+    assert.ok(!(await page.locator('.ticket[data-issue="pf-task-46"] .ticket-foot').innerText()).includes('В работе'));
     assert.deepEqual(bugLabels,['Очередь','В работе','На паузе','На ревью','Выполненная','Завершенная']);
     await checkBoardFit(6);
     await changeRelease(21);
@@ -312,11 +313,13 @@ async function run() {
     await page.locator('.segmented a[href="#bugs/22"]').click();
     await page.locator('[data-lane="Major"]').waitFor();
     const severityLabels=await labels();
+    assert.ok(!(await page.locator('[data-lane="Major"] .ticket-foot').first().innerText()).includes('Major'));
     await changeRelease(21);
     assert.deepEqual(await labels(),severityLabels);
     assert.equal(await page.locator('.lane-empty').count(),severityLabels.length);
     await changeRelease(22);
     await page.locator('#group-by').selectOption('parent');
+    assert.ok((await page.locator('.ticket .ticket-foot').first().innerText()).includes('Major'));
     assert.equal(await page.locator('.lane').count(),3);
     assert.equal(await page.locator('.lane-empty').count(),2);
     await page.locator('#group-by').selectOption('severity');

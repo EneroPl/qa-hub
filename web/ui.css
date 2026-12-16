@@ -110,6 +110,7 @@ iframe{display:block;width:100%;border:0;background:white;flex:1;min-height:0}
 .connection .muted:not(:first-child){margin-top:13px}
 .connection .between{font-variant-numeric:tabular-nums;min-height:30px}
 .connection .small-btn{color:var(--blue);margin-block:-2px}
+.pair-code{padding:14px;text-align:center;letter-spacing:.09em;font:700 26px monospace;border:1px solid var(--edge);border-radius:10px;color:var(--blue)}
 .account-actions{display:flex;flex-wrap:wrap;gap:10px}
 .account-actions .btn{flex:auto}
 .userline{padding:15px 0;border-top:1px solid var(--edge);overflow-wrap:anywhere}

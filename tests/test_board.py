@@ -84,6 +84,60 @@ class ReleaseTests(unittest.TestCase):
             with self.assertRaises(storage.Problem):
                 planfix.parse(self.release,800)
 
+    def test_batch_filter_only_requests_member_ids(self):
+        conn=MagicMock()
+        response=conn.getresponse.return_value
+        response.status=200
+        members=[dict(id=n,name='Test',status=dict(name='Done')) for n in (901,902)]
+        response.read.return_value=json.dumps(dict(result='success',tasks=members)).encode()
+        with patch.object(planfix,'connection',return_value=conn),patch.object(planfix.time,'sleep'):
+            headers=planfix.task_headers(['902','901'])
+        self.assertEqual(headers['901']['status'],'Done')
+        self.assertEqual(conn.request.call_args.args,('POST','/rest/task/list'))
+        self.assertEqual(json.loads(conn.request.call_args.kwargs['body'])['filters'],
+                         [dict(type=57,operator='equal',value=[902,901])])
+        with patch.object(planfix,'fetch',return_value=members):
+            with self.assertRaises(storage.Problem):
+                planfix.task_headers(['901','903'])
+        with patch.object(planfix,'fetch',return_value=members[:1]):
+            self.assertEqual(list(planfix.task_headers(['901','902'])),['901'])
+
+    def test_fast_sync_reloads_changed_and_nonempty_lists(self):
+        members={str(n):'Test' for n in range(901,917)}
+        children={n:[dict(id=n*10+i,parent=n,name='Sub',status={'name':'Выполнена'})
+                     for i in range(3 if n<909 else 2)] for n in range(901,917)}
+        ordinary={}
+        def read(key,**opts):
+            if opts.get('release'):
+                return 'v2.10.0','Active',members
+            if isinstance(key,tuple):
+                return [dict(id=n,name='Test',status={'name':'Active'}) for n in key]
+            if opts.get('children'):
+                return children[int(key)]
+            return ordinary.get(int(key),[])
+        def refresh(fast):
+            with patch.object(planfix,'fetch',side_effect=read) as get:
+                planfix.snapshot(800,fast=fast)
+                return get.call_count
+        self.assertEqual(refresh(True),74)
+        self.assertEqual(refresh(True),18)
+        self.assertIn('emptyListsAsOf',self.client.request('/api/board/800'))
+        children[903][1]['dateOfLastUpdate']={'datetime':'2026-12-16T08:30Z'}
+        self.assertEqual(refresh(True),19)
+        children[901][0]['status']['name']='В работе'
+        children[901].append(dict(id=9999,parent=901,name='Bug: Extra',status={'name':'В работе'}))
+        ordinary[9999]=[dict(id=7,name='Bug: Nested',isDone=False)]
+        self.assertEqual(refresh(True),20)
+        first=self.client.request('/api/board/800/901')['tasks'][0]
+        self.assertEqual(first['readiness'],'reopened')
+        self.assertEqual(len(first['planfixIssues']),2)
+        ordinary[9999][0]['isDone']=True
+        self.assertEqual(refresh(True),19)
+        ordinary[902]=[dict(id=30,name='Found on full sync',isDone=False)]
+        self.assertEqual(refresh(False),75)
+        self.assertNotIn('emptyListsAsOf',self.client.request('/api/board/800'))
+        self.assertEqual(self.client.request('/api/board/800/902')['tasks'][0]['readiness'],'reopened')
+
     def test_atomic_sync_and_single_task(self):
         self.load()
         endpoint='/api/board/800'
@@ -242,7 +296,7 @@ class ReleaseTests(unittest.TestCase):
             result = planfix.checklist('901',children=True)
         self.assertEqual(conn.request.call_args.args,('POST','/rest/task/list'))
         self.assertEqual(json.loads(conn.request.call_args.kwargs['body']), dict(
-            fields='id,name,status,parent,description',offset=0,pageSize=100,
+            fields='id,name,status,parent,description,dateOfLastUpdate',offset=0,pageSize=100,
             filters=[dict(type=307,operator='equal',value=901)]))
         self.assertEqual([s['done'] for s in result],[True]*4+[False]*5)
         self.assertEqual([s['status'] for s in result],names)

@@ -49,6 +49,14 @@ def init():
           key TEXT PRIMARY KEY, uid INTEGER REFERENCES users(id), expires INTEGER);
         CREATE TABLE IF NOT EXISTS codex_keys(
           uid INTEGER PRIMARY KEY REFERENCES users(id), digest TEXT UNIQUE NOT NULL, created INTEGER NOT NULL);
+        CREATE TABLE IF NOT EXISTS codex_pending(
+          request TEXT PRIMARY KEY, digest TEXT UNIQUE NOT NULL, code TEXT NOT NULL, expires INTEGER NOT NULL);
+        CREATE TABLE IF NOT EXISTS codex_devices(
+          id INTEGER PRIMARY KEY AUTOINCREMENT, uid INTEGER NOT NULL REFERENCES users(id),
+          digest TEXT UNIQUE NOT NULL, code TEXT NOT NULL, created INTEGER NOT NULL);
+        CREATE TRIGGER IF NOT EXISTS revoke_codex_devices AFTER UPDATE OF secret,role,active ON users
+        WHEN NEW.secret IS NOT OLD.secret OR NEW.active!=1 OR NEW.role='viewer'
+        BEGIN DELETE FROM codex_devices WHERE uid=NEW.id; END;
         CREATE TABLE IF NOT EXISTS invitations(
           id INTEGER PRIMARY KEY AUTOINCREMENT, key TEXT UNIQUE NOT NULL,
           login TEXT UNIQUE COLLATE NOCASE NOT NULL, name TEXT NOT NULL, role TEXT NOT NULL,
@@ -59,6 +67,9 @@ def init():
           created INTEGER NOT NULL, UNIQUE(task,version,rev));
         CREATE TABLE IF NOT EXISTS pending(
           token TEXT PRIMARY KEY, uid INTEGER, created INTEGER, payload TEXT, previous INTEGER);
+        CREATE TABLE IF NOT EXISTS dismissed_issues(
+          report INTEGER NOT NULL REFERENCES reports(id), item INTEGER NOT NULL,
+          uid INTEGER NOT NULL REFERENCES users(id), created INTEGER NOT NULL, PRIMARY KEY(report,item));
         CREATE TABLE IF NOT EXISTS releases(
           id INTEGER PRIMARY KEY, tag TEXT NOT NULL, status TEXT NOT NULL, items TEXT NOT NULL, synced INTEGER NOT NULL,
           error TEXT NOT NULL DEFAULT '');
@@ -78,6 +89,7 @@ def init():
 
 
 def cleanup(db):
+    db.execute("DELETE FROM codex_pending WHERE expires<=?", (int(time.time()),))
     db.execute("DELETE FROM sessions WHERE expires<=?", (int(time.time()),))
     db.execute("DELETE FROM invitations WHERE expires<=?", (int(time.time()),))
     for row in db.execute("SELECT token FROM pending WHERE created<?", (time.time()-1800,)):
@@ -110,6 +122,10 @@ def metadata(row):
                 author=row['name'] or 'Импорт', uid=row['uid'])
 
 
+def dismissed(db,report):
+    return tuple(r[0] for r in db.execute('SELECT item FROM dismissed_issues WHERE report=? ORDER BY item',(report,)))
+
+
 def catalog(db, task=None):
     sql = """SELECT r.*,u.name FROM reports r LEFT JOIN users u ON r.uid=u.id"""
     args = ()
@@ -118,8 +134,14 @@ def catalog(db, task=None):
         args = (task,)
     sql += ' ORDER BY r.task, r.version DESC, r.rev DESC'
     groups = {}
+    hidden={}
+    for ident,index in db.execute('SELECT report,item FROM dismissed_issues ORDER BY report,item'):
+        hidden.setdefault(ident,[]).append(index)
     for row in db.execute(sql, args):
         item = metadata(row)
+        if row['id'] in hidden:
+            item['dismissed']=hidden[row['id']]
+            item['bugs']=max(0,item.get('bugs',0)-len(item['dismissed']))
         key = item['task']
         if key not in groups:
             groups[key] = {**item, 'history': []}
@@ -167,9 +189,32 @@ def publish(db, src, info, uid=None, revision=1, created=None):
             os.replace(tmp, dest)
         finally:
             tmp.unlink(missing_ok=True)
-    return db.execute("""INSERT INTO reports(task,version,rev,sha,payload,uid,created)
+    ident=db.execute("""INSERT INTO reports(task,version,rev,sha,payload,uid,created)
       VALUES(?,?,?,?,?,?,?)""", (info['task'], info['version'], revision, info['sha'],
       json.dumps(info, ensure_ascii=False), uid, created or int(time.time()))).lastrowid
+    if revision>1:
+        carry_dismissals(db,info,revision,ident,dest)
+    return ident
+
+
+def carry_dismissals(db,info,revision,ident,dest):
+    """An unrelated edit of the same report must not restore a rejected bug."""
+    from .mdreports import registry
+    old=db.execute('SELECT id,sha,payload FROM reports WHERE task=? AND version=? AND rev=?',
+                   (info['task'],info['version'],revision-1)).fetchone()
+    if not old or json.loads(old['payload']).get('release')!=info.get('release'):
+        return
+    rows=db.execute('SELECT item,uid,created FROM dismissed_issues WHERE report=?',(old['id'],)).fetchall()
+    if not rows:
+        return
+    issues=registry(location(old['sha']))['issues']
+    def identity(bug):
+        return str(bug['id']),bug.get('title'),bug.get('criterion')
+    prior={identity(issues[row['item']-1]):row for row in rows}
+    for n,bug in enumerate(registry(dest)['issues'],1):
+        match=prior.get(identity(bug))
+        if match and not bug.get('technical') and not bug.get('incidental'):
+            db.execute('INSERT INTO dismissed_issues VALUES(?,?,?,?)',(ident,n,match['uid'],match['created']))
 
 
 def import_cases(index):

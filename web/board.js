@@ -103,10 +103,11 @@ function drawBoard(){
           <span class="pill source-state">${esc(r.status)}</span>
           ${canSync&&me.role==='admin'?button('qa-connect','Подключить релиз','add','small-btn'):''}
         </div>
-        <div class="source-line">${pfButton(r.id,'Planfix №'+r.id)}<span>Обновлено ${when(r.synced)}</span></div>
+        <div class="source-line">${pfButton(r.id,'Planfix №'+r.id)}<span>${r.emptyListsAsOf?'Статусы':'Обновлено'} ${when(r.synced)}</span></div>
         <div class="sync-actions">${canSync?button('qa-sync','Обновить из Planfix','sync'):''}${editable()?button('upload','Загрузить отчёт','upload'):''}${button('qa-plan','Создать Регресс','test','btn primary')}</div>
       </div>
       <div class="sync-progress" role="status" hidden></div>
+      ${syncNote(r)}
       ${warning?`<p class="error">${esc(warning)} Показаны данные от ${when(r.synced)}.</p>`:''}
       <div class="release-panels">${progressPanel()}${regressionPanel(r.regression)}</div>
     </header>
@@ -307,18 +308,23 @@ function card({t,item}){
   const tone=bug?(item.done?'green':'red'):t.readiness==='ready'?'green':'';
   const pfTotal=pfIssues(t).length, pfOpen=openBugs(pfIssues(t));
   const dest=boardUrl(board.id)+'/'+t.id+(bug?'?issue='+item.key:'');
+  const info=planfixMode?(grouping==='status'?'':item.status):
+    [item.priority,grouping==='severity'?'':item.severity].filter(Boolean).join(' · ');
   return `<article class="ticket ${tone}" data-task="${t.id}" data-issue="${item.key||''}">
     <a draggable="false" href="${dest}"><div class="ticket-no">${icon(bug?'bug':'test')}${esc(bug?item.code:'№'+t.id)}
       ${r&&!bug?`<span class="ticket-ver">${icon('reports')}v${r.version}</span>`:''}${icon('next')}</div>
       <strong>${esc(label)}</strong>
-      <div class="ticket-foot">${bug?`<span class="severity ${item.done?'resolved':''}">${esc(item.status||[item.priority,item.severity].filter(Boolean).join(' · ')||'Баг')}</span> №${t.id}`:resultLabel(t)}
-      ${grouping!=='status'&&!planfixMode?`<span>${esc(t.status)}</span>`:''}</div>
+      ${bug?`<div class="ticket-foot">${info?`<span class="severity ${item.done?'resolved':''}">${esc(info)}</span>`:''}${grouping==='parent'?'':'№'+t.id}</div>`:
+      `<div class="ticket-foot">${resultLabel(t)}${grouping!=='status'?`<span>${esc(t.status)}</span>`:''}</div>`}
       ${!bug&&(pfTotal||count||t.nested)?`<div class="bug-breakdown">
         ${pfTotal?`<span class="${pfOpen?'pf-open':'resolved'}">${icon('bug')}Planfix · открыто ${pfOpen} из ${pfTotal}</span>`:''}
         ${t.nested?`<span>Подпункты · ${t.nestedDone}/${t.nested}</span>`:''}
         ${count?`<span>В отчёте QA · ${count}</span>`:''}</div>`:''}
     </a>
   </article>`
+}
+function syncNote(r){
+  return r.emptyListsAsOf?`<p class="board-hint">Быстрое обновление · пустые чек-листы сверены ${when(r.emptyListsAsOf)}. Перед выпуском обновите релиз полностью.</p>`:''
 }
 function watchRefresh(job,navigate=false){
   clearTimeout(refreshTimer);
@@ -331,7 +337,7 @@ function watchRefresh(job,navigate=false){
   }
   document.querySelectorAll('[data-act=qa-sync],[data-act=qa-connect]').forEach(b=>b.disabled=true);
   status.hidden=false;
-  status.innerHTML=`<div class="row"><span class="turn">${icon('sync')}</span>${job.task?'Обновляем задачу №'+job.task:'Обновляем релиз '+esc(job.tag||'№'+job.release)}${job.total&&!job.task?' · '+job.done+' из '+job.total:''}</div>${job.total?`<progress max="${job.total}" value="${job.done}"></progress>`:''}`;
+  status.innerHTML=`<div class="row wrapline"><span class="turn">${icon('sync')}</span>${job.task?'Обновляем задачу №'+job.task:'Обновляем релиз '+esc(job.tag||'№'+job.release)}${job.total&&!job.task?' · '+job.done+' из '+job.total:''}${job.requests?' · Запросов '+job.requests:''}</div>${job.total?`<progress max="${job.total}" value="${job.done}"></progress>`:''}`;
   refreshTimer=setTimeout(async()=>{
     try{
       const state=await api('sync');
@@ -341,7 +347,7 @@ function watchRefresh(job,navigate=false){
         location.hash=boardUrl(state.release,false)
       }else if(!dlg.open){await route()}
       else{status.hidden=true;document.querySelectorAll('[data-act=qa-sync],[data-act=qa-connect]').forEach(b=>b.disabled=false)}
-      toast(state.error||(!state.started?'Обновление прервано':state.task?'Статус задачи обновлён':'Обновлено из Planfix'))
+      toast(state.error||(!state.started?'Обновление прервано':state.task?'Статус задачи обновлён':'Обновлено из Planfix'+(state.elapsedMs?' за '+Math.ceil(state.elapsedMs/1000)+' с':'')))
     }catch(e){if(me&&nav===navigation){status.textContent='Связь с сервисом прервалась. Обновите страницу.'}}
   },1400)
 }
@@ -353,6 +359,23 @@ async function boardSubmit(form,values){
 }
 async function boardAction(b){
   switch(b.dataset.act){
+    case 'qa-review':{
+      const t=board.tasks[0],remove=b.dataset.action==='dismiss';
+      const issue=(remove?t.issues:t.removedIssues).find(i=>i.key===b.dataset.key);
+      if(!issue)return;
+      if(remove&&!confirm('Удалить из багов QA «'+issue.title+'»? Восстановить можно в разделе «Удалённые». Данные Planfix и результаты проверок сохранятся.'))return;
+      const y=window.scrollY;
+      b.disabled=true;
+      try{
+        await api('qa-issue',{release:board.id,task:t.id,key:issue.key,action:b.dataset.action});
+        if(!b.isConnected)return;
+        history.replaceState(null,'',location.hash.split('?')[0]);
+        await route();
+        window.scrollTo(0,y);
+        toast(remove?'Баг удалён из отчёта QA':'Баг восстановлен')
+      }finally{b.disabled=false}
+      return
+    }
     case 'qa-plan':return regressionDialog(board,false);
     case 'qa-results':return regressionDialog(board,true);
     case 'qa-toggle':
@@ -383,11 +406,22 @@ async function boardAction(b){
       <p class="muted">Участники QA Hub увидят номера, названия и статусы задач, вложенных подзадач и пунктов чек-листов. Изменения в Planfix не вносятся.</p>
       ${msg}<button class="btn primary">Получить задачи</button></form>`);
     case 'qa-sync':
+      if(!b.dataset.task&&!b.dataset.release){
+        return modal('Обновить '+board.tag,`<p>Оба режима запрашивают актуальный состав релиза, статусы и дерево подзадач с багами.</p>
+          <div class="stack"><p class="muted">Быстрое обновление пропускает ранее пустые чек-листы, если в задаче нет видимых изменений. Новый пункт в таком списке можно пропустить до полной сверки.</p>
+          ${button('qa-fast','Обновить быстро','sync','btn primary')}</div>
+          <div class="stack"><p class="muted">Полное обновление заново проверит каждый чек-лист. Используйте перед выпуском.</p>
+          ${button('qa-full','Обновить полностью','checks')}</div>${msg}`)
+      }
+      // Task updates and initial imports always load all checklists.
+    case 'qa-fast':
+    case 'qa-full':
       b.disabled=true;
       try{
-        const job=await api('sync',{release:b.dataset.release||board.id,task:b.dataset.task});
+        const job=await api('sync',{release:b.dataset.release||board.id,task:b.dataset.task,fast:b.dataset.act==='qa-fast'});
+        if(dlg.open)dlg.close();
         watchRefresh(job,!!b.dataset.release)
-      }catch(e){b.disabled=false;toast(e.message)}
+      }catch(e){b.disabled=false;error(e)}
       return;
     case 'qa-about':return modal('Готовность релиза',`<p>Процент показывает долю готовых задач релиза. Для каждой задачи проверяем все уровни подзадач и чек-листов Planfix, включая вложенные баги.</p>
       <p>Для готовности достаточно одного пункта, если он единственный. Все подзадачи должны быть в статусе «Выполненная» или «Завершенная», все обычные пункты должны быть отмечены. Без пунктов задача считается непротестированной.</p>
@@ -419,13 +453,18 @@ function taskPage(t){
   const r=t.report;
   const requested=new URLSearchParams(location.hash.split('?')[1]).get('issue');
   const selected=t.issues.find(i=>i.key===requested);
+  const review=(i,remove)=>editable()?`<button type="button" class="text-btn issue-review" data-act="qa-review"
+    data-key="${esc(i.key)}" data-action="${remove?'dismiss':'restore'}">${remove?'Удалить баг':'Восстановить'}</button>`:'';
+  const removed=editable()&&t.removedIssues?.length?`<details class="removed-issues"><summary>Удалённые · ${t.removedIssues.length}</summary>
+    ${t.removedIssues.map(i=>`<div class="between wrapline"><span>${esc(i.code)} · ${esc(i.title)}</span>${review(i,false)}</div>`).join('')}</details>`:'';
   const bugRows=t.issues.map(i=>`<details class="issue-row" ${i===selected?'open id="focus-issue"':''}>
     <summary>${icon('bug')}<span><small>${esc([i.code,i.priority,i.severity].filter(Boolean).join(' · '))}</small><strong>${esc(i.title)}</strong></span>${arrow}</summary>
-    <div class="stack"><p>${esc(i.summary||'Подробности в отчёте')}</p></div></details>`).join('');
+    <div class="stack"><p>${esc(i.summary||'Подробности в отчёте')}</p>${review(i,true)}</div></details>`).join('');
   shell('board',`<article class="task-detail">
     <a class="go-back" href="${boardUrl(board.id)}">${icon('back')} ${planfixMode?'Баги Planfix':showingBugs?'Баги QA':'Задачи'} · ${esc(board.tag)}</a>
     <div class="between wrapline detail-head"><h1>${esc(t.name)}</h1>${pfButton(t.id,'№'+t.id+' в Planfix')}</div>
     <div class="sync-progress" role="status" hidden></div>
+    ${syncNote(board)}
     ${board.error?`<p class="error">${esc(board.error)} Данные задачи от ${when(t.updated)}.</p>`:''}
     <div class="detail-grid">
       <div class="stack">
@@ -450,7 +489,7 @@ function taskPage(t){
             `<p>${t.otherReport?'По задаче есть другие версии. Для этого релиза отчёт не определён.':'Отчёт по этой задаче ещё не опубликован.'}</p>
             <div class="row wrapline">${editable()?button('upload','Загрузить отчёт','upload','btn primary'):''}${t.otherReport?`<a href="/reports/${t.id}">Другой отчёт</a>`:''}</div>`}
         </section>
-        ${r?`<section class="box"><h2>Баги из отчёта QA · ${t.issues.length}</h2>${bugRows||'<p class="muted">В этой версии багов по задаче нет.</p>'}</section>
+        ${r?`<section class="box"><h2>Баги из отчёта QA · ${t.issues.length}</h2>${bugRows||'<p class="muted">В этой версии багов по задаче нет.</p>'}${removed}</section>
         <section class="box"><h2>Проверки из отчёта · ${t.checks.length}</h2>${testRows(t.checks)}</section>`:''}
       </div>
       <aside class="box stack"><h2>Задача №${t.id}</h2>

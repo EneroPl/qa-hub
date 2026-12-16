@@ -191,8 +191,8 @@ function settings(){
       <p class="muted">${session.external?'Адрес сервиса':'Локальная копия на этом ПК'}</p>
       <div class="between"><span>${esc(sharedLink('/'))}</span>${button('copy-site','Скопировать адрес','link','small-btn')}</div>
       ${!session.setup&&editable()?`<p class="muted">Доступ Codex к документам</p>
-      <div class="between wrapline"><span>${session.codexCreated?'Ключ активен':'Нет ключа'}</span>
-        ${button('codex-key',session.codexCreated?'Управление':'Подключить',null,'text-btn')}</div>`:''}
+      <div class="between wrapline"><span>${session.codexDevices?.length?'Подключено устройств · '+session.codexDevices.length:session.codexCreated?'Ключ активен':'Нет подключений'}</span>
+        ${button('codex-key','Управление',null,'text-btn')}</div>`:''}
     </div>
     <div class="account-actions">
       ${button('password',session.setup?'Задать пароль':'Сменить пароль',null,session.setup?'btn primary':'btn')}
@@ -210,9 +210,38 @@ function settings(){
 }
 function codexDialog(){
   const active=!!session.codexCreated;
-  modal('Доступ Codex',`<p>С этим ключом QA Kit может читать состав релизов, отчёты и планы, публиковать ваши отчёты и результаты регресса.</p>
-    <p class="muted">${active?'Ключ создан '+esc(when(session.codexCreated))+'. После отзыва подключённый скилл потеряет доступ.':'Для каждого пользователя действует один ключ. После смены пароля потребуется новый.'}</p>
-    ${msg}<div class="actions">${button('close','Отмена')}${button(active?'codex-revoke':'codex-create',active?'Отозвать ключ':'Создать ключ',null,'btn primary')}</div>`)
+  modal('Доступ Codex',`<p>Для нового устройства начните подключение в QA Kit и подтвердите код в браузере. Смена пароля отключит все устройства.</p>
+    ${(session.codexDevices||[]).map(d=>`<div class="between wrapline"><span><b>QA Kit · ${esc(d.code)}</b><br><small>Подключено ${when(d.created)}</small></span>
+      <button class="text-btn" data-act="codex-disconnect" data-id="${d.id}">Отключить</button></div>`).join('')}
+    <details><summary>Ручная настройка ключа${active?' · активен':''}</summary>
+      <p class="muted">${active?'Создан '+esc(when(session.codexCreated))+'. После отзыва перестанет работать на всех устройствах, где его вводили вручную.':'Для предыдущих версий QA Kit можно создать персональный ключ.'}</p>
+      ${button(active?'codex-revoke':'codex-create',active?'Отозвать ключ':'Создать ключ')}</details>
+    ${msg}<div class="actions">${button('close','Закрыть')}</div>`)
+}
+async function pairPage(nav){
+  const request=location.hash.slice(7);
+  try{
+    const pair=await api('codex',{action:'inspect',request});
+    if(nav!==navigation)return;
+    app.innerHTML=`<div class="sign"><section class="box stack">${brand}<h2>Подключить QA Kit</h2>
+      <p>Сверьте этот код с кодом на устройстве, где вы запустили подключение.</p>
+      <strong class="pair-code">${esc(pair.code.slice(0,4))} ${esc(pair.code.slice(4))}</strong>
+      <p>QA Kit сможет читать состав релизов, планы и отчёты, публиковать ваши проверки и результаты регресса от имени <b>@${esc(me.login)}</b>.</p>
+      <p class="muted">Если вы не начинали подключение или код не совпадает, отклоните запрос.</p>${msg}
+      <div class="actions">${button('codex-deny','Отклонить')}${button('codex-accept','Код совпадает','ok','btn primary')}</div></section></div>`;
+    for(const b of app.querySelectorAll('.actions button'))b.onclick=async()=>{
+      const approve=b.dataset.act==='codex-accept';
+      b.disabled=true;
+      try{
+        await api('codex',{request,code:pair.code,action:approve?'approve':'decline'});
+        if(nav!==navigation)return;
+        history.replaceState(null,'','/#settings');
+        await route();toast(approve?'QA Kit подключён. Можно вернуться в Codex.':'Запрос отклонён')
+      }catch(e){b.disabled=false;error(e)}
+    }
+  }catch(e){
+    if(nav===navigation&&me)app.innerHTML=`<div class="empty"><h2>Подключение недоступно</h2><p>${esc(e.message)}</p><a href="/#settings">К настройкам</a></div>`
+  }
 }
 function person(p){
   modal(p?'Изменить пользователя':'Пригласить коллегу',`<form id="person" class="stack">
@@ -528,6 +557,11 @@ async function act(b){
   if(type==='history')historyPanel(byTask(b.dataset.task));
   if(type==='upload')showUpload();
   if(type==='codex-key')codexDialog();
+  if(type==='codex-disconnect'){
+    if(!confirm('Отключить это устройство от QA Hub?'))return;
+    await api('codex',{action:'disconnect',id:Number(b.dataset.id)});
+    await route();toast('Устройство отключено');return
+  }
   if(type==='codex-create'||type==='codex-revoke'){
     b.disabled=true;
     try{
@@ -561,7 +595,7 @@ async function act(b){
   if(type==='logout'){await api('logout',{});try{sessionStorage.removeItem('qa.review.v1.'+me.id)}catch{}login()}
   if(type==='password')modal('Пароль учётной записи',`<form id="pwd" class="stack"><p>Логин <b>${esc(me.login)}</b></p>
     ${session.setup?'':pwd('Текущий пароль','old')}${pwd('Новый пароль от 10 символов')}${pwd('Повторите пароль','confirm')}
-    ${session.codexCreated?'<p class="info">Смена пароля отзовёт текущий ключ Codex.</p>':''}
+    ${session.codexCreated||session.codexDevices?.length?'<p class="info">Смена пароля отключит все устройства Codex.</p>':''}
     ${msg}<button class="btn primary">Сохранить пароль</button></form>`);
   if(type==='invite')person();
   if(type==='revoke'){await api('invitations',{revoke:Number(b.dataset.uid)});await route();toast('Приглашение отозвано')}
@@ -622,6 +656,7 @@ async function route(){
     if(nav!==navigation)return;
     session=account;me=session.user;
     if(location.pathname==='/'){
+      if(location.hash.startsWith('#codex='))return pairPage(nav);
       if(location.hash==='#settings'){
         people=me.role==='admin'?await api('users'):[];
         invites=me.role==='admin'?await api('invitations'):[];

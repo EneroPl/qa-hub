@@ -90,6 +90,11 @@ def status_name(t):
     return name.strip()[:120]
 
 
+def modified(task):
+    stamp=task.get('dateOfLastUpdate')
+    return stamp.get('datetime') if isinstance(stamp,dict) and isinstance(stamp.get('datetime'),str) else None
+
+
 class LocalTransport(http.client.HTTPSConnection):
     """An optional local byte stream. Authenticate the original Planfix host before sending headers."""
     def connect(self):
@@ -134,11 +139,18 @@ def connection_batch():
 
 def fetch(rid, *, release=False, offset=None, children=False):
     global _last
-    rid = release_id(rid)
+    if isinstance(rid,tuple):
+        if not 1<=len(rid)<=PAGE_SIZE or release or children or offset!=0:
+            raise Problem('Некорректный пакет задач.')
+        rid=tuple(release_id(t) for t in rid)
+    else:
+        rid = release_id(rid)
     # Only retry interrupted reads. A status, validation or certificate error is definitive.
     for attempt in range(3):
         time.sleep(max(0, 1.1 - (time.monotonic() - _last)))
         _last = time.monotonic()
+        with _lock:
+            _job['requests']=_job.get('requests',0)+1
         try:
             return read_once(rid,release,offset,children,attempt==2)
         except ssl.SSLCertVerificationError:
@@ -173,9 +185,12 @@ def read_once(rid,release,offset,children,last_attempt):
             # Both POST endpoints are list operations. Never accept an arbitrary path or filter.
             headers['Content-Type'] = 'application/json'
             params = dict(offset=offset, pageSize=PAGE_SIZE)
-            if children:
+            if isinstance(rid,tuple):
+                path='/rest/task/list'
+                params.update(fields='id,name,status,dateOfLastUpdate',filters=[dict(type=57,operator='equal',value=list(rid))])
+            elif children:
                 path = '/rest/task/list'
-                params.update(fields='id,name,status,parent,description',
+                params.update(fields='id,name,status,parent,description,dateOfLastUpdate',
                               filters=[dict(type=307, operator='equal', value=rid)])
             else:
                 path = f'/rest/task/{rid}/checklist/list'
@@ -198,7 +213,7 @@ def read_once(rid,release,offset,children,last_attempt):
             _batch.conn = conn
             conn = None
         if offset is not None:
-            key = 'tasks' if children else 'items'
+            key = 'tasks' if children or isinstance(rid,tuple) else 'items'
             if data.get('result')!='success' or not isinstance(data.get(key),list):
                 raise ValueError()
             return data[key]
@@ -275,6 +290,8 @@ def checklist(tid, *, children=False):
                 except (ValueError, AttributeError):
                     raise Problem('Planfix не вернул статус подзадачи.',502) from None
                 row.update(status=status, done=status.casefold().replace('ё','е') in FINISHED)
+                if modified(item):
+                    row['modified']=modified(item)
             else:
                 if type(item.get('isDone')) is not bool:
                     raise Problem('Planfix не вернул отметку выполнения пункта.',502)
@@ -285,14 +302,53 @@ def checklist(tid, *, children=False):
     raise Problem('Не удалось получить чек-лист целиком.',502)
 
 
-def task_details(tid):
-    item = fetch(tid,release=False)
+def task_headers(tasks):
+    """Batch only IDs from field 153044. Missing or invalid members use a direct read."""
+    keys=list(tasks)
+    headers={}
+    for start in range(0,len(keys),PAGE_SIZE):
+        chunk=keys[start:start+PAGE_SIZE]
+        if len(chunk)<2:
+            continue
+        rows=fetch(tuple(map(int,chunk)),offset=0)
+        for row in rows:
+            if not isinstance(row,dict) or type(row.get('id')) is not int:
+                continue
+            key=str(row['id'])
+            if key not in chunk or key in headers:
+                raise Problem('Planfix вернул повтор или задачу вне запрошенного пакета.',502)
+            if isinstance(row.get('name'),str) and row['name'].strip():
+                try:
+                    headers[key]=dict(name=' '.join(row['name'].split())[:500],status=status_name(row))
+                    if modified(row):
+                        headers[key]['modified']=modified(row)
+                except (ValueError,AttributeError):
+                    continue
+    return headers
+
+
+def task_details(tid,header=None,previous=None):
+    item = header or fetch(tid,release=False)
     item['subtasks'] = checklist(tid,children=True)
-    item['checklist'] = checklist(tid)
+    # Fast mode reuses only confirmed empty ordinary lists of known, unchanged nodes.
+    # The subtask tree, bug descriptions and all nonempty lists are always reloaded.
+    reuse=previous and previous.get('treeLoaded') and task_checks(previous) is not None
+    known={c['id']:c for c in walk(previous['subtasks']) if 'status' in c} if reuse else {}
+    def ordinary(key,old,new,existing):
+        if (old and not existing and old['name']==new['name'] and old['status']==new['status']
+                and old.get('modified')==new.get('modified')):
+            item['emptyListsAsOf']=previous.get('emptyListsAsOf',previous['updated'])
+            with _lock:
+                _job['reused']=_job.get('reused',0)+1
+            return []
+        return checklist(key)
+    item['checklist']=ordinary(tid,previous if reuse else None,item,previous['checklist'] if reuse else None)
     # Resolve and validate the whole task tree before requesting any child checklist.
     # Don't follow checklist item IDs as task IDs.
     for child in list(walk(item['subtasks'])):
-        extra = checklist(child['id'])
+        old=known.get(child['id'])
+        existing=old and any('status' not in c for c in old.get('children',[]))
+        extra=ordinary(child['id'],old,child,existing)
         if extra:
             child.setdefault('children',[]).extend(extra)
     item['treeLoaded'] = True
@@ -326,7 +382,7 @@ def _update(**values):
 
 
 @connection_batch()
-def snapshot(rid, task=None):
+def snapshot(rid, task=None, fast=False):
     if task:
         with database() as db:
             row = db.execute('SELECT items FROM releases WHERE id=?',(rid,)).fetchone()
@@ -344,9 +400,14 @@ def snapshot(rid, task=None):
 
     tag, status, tasks = fetch(rid, release=True)
     items = {}
-    _update(total=len(tasks),tag=tag)
+    with database() as db:
+        row=db.execute('SELECT tag,items FROM releases WHERE id=?',(rid,)).fetchone()
+    previous=json.loads(row['items']) if row and row['tag']==tag else {}
+    _update(total=len(tasks),tag=tag,fast=fast)
+    headers=task_headers(tasks)
+    _update(batched=len(headers))
     for key in tasks:
-        items[key] = task_details(key)
+        items[key] = task_details(key,headers.get(key),previous.get(key) if fast else None)
         _update(done=len(items))
     # Publish all fields in a single transaction. Never lose a working snapshot on failure.
     with database() as db:
@@ -384,15 +445,15 @@ def load_descriptions(rid):
             raise Problem('Данные изменились. Снова откройте план.',409)
 
 
-def _run(ids, task, descriptions=False):
+def _run(ids, task, descriptions=False,fast=False):
     try:
         for rid in ids:
-            _update(release=rid,done=0,total=1 if task else 0,tag='',error='')
+            _update(release=rid,done=0,total=1 if task else 0,tag='',error='',requests=0,reused=0,batched=0)
             try:
                 if descriptions:
                     load_descriptions(rid)
                 else:
-                    snapshot(rid,task)
+                    snapshot(rid,task,fast)
             except Exception as exc:
                 error = str(exc) if isinstance(exc,Problem) else 'Обновление прервано. Повторите запрос.'
                 _update(error=error)
@@ -400,18 +461,21 @@ def _run(ids, task, descriptions=False):
                     with database() as db:
                         db.execute('UPDATE releases SET error=? WHERE id=?',(error,rid))
     finally:
-        _update(running=False)
+        with _lock:
+            now=time.time_ns()//1000000
+            _job.update(running=False,elapsedMs=now-_job.get('started',now))
 
 
-def _begin(ids, task=None, descriptions=False):
+def _begin(ids, task=None, descriptions=False,fast=False):
     if not enabled():
         raise Problem('Токен Planfix не настроен на сервере.',503)
     with _lock:
         if _job.get('running'):
             raise Problem('Дождитесь завершения текущего обновления.',429)
-        _job.update(running=True,release=ids[0],task=task,done=0,total=0,
+        _job.update(running=True,release=ids[0],task=task,done=0,total=0,fast=fast,
+                    requests=0,reused=0,batched=0,elapsedMs=0,
                     tag='',error='',started=time.time_ns()//1000000)
-        threading.Thread(target=_run,args=(ids,task,descriptions),name='planfix-read',daemon=True).start()
+        threading.Thread(target=_run,args=(ids,task,descriptions,fast),name='planfix-read',daemon=True).start()
         return _job.copy()
 
 
@@ -427,7 +491,7 @@ def request_sync(db, user, args):
         if task or not row:
             raise Problem('Для загрузки описаний выберите подключённый релиз.',404)
         return _begin([rid],descriptions=True)
-    return _begin([rid],task)
+    return _begin([rid],task,fast=bool(row and not task and args.get('fast') is True))
 
 
 def configured():
