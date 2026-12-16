@@ -357,17 +357,17 @@ def new_report(db,user,task,raw,confirmed,match=None,create=None):
 
 
 def cases(db):
-    replaced=set()
+    seen=set()
     items=[]
     for group in catalog(db):
         for r in group['history']:
             pair=(r['task'],r.get('release'))
-            if pair in replaced:
+            if pair in seen:
                 continue
             file=location(db.execute('SELECT sha FROM reports WHERE id=?',(r['id'],)).fetchone()[0])
             if not file.is_file():
                 continue
-            replaced.add(pair)
+            seen.add(pair)
             for c in md.read(file)['checks']:
                 items.append(dict(id=c['id'],title=c['name'],task=r['task'],taskTitle=r['title'],
                                   kind='Проверка',pre='\n'.join(filter(None,[c['role'],c['precondition']])),
@@ -387,11 +387,11 @@ class Request:
         jar.load(env.get('HTTP_COOKIE', ''))
         self.key = uid_key(jar[AUTH_COOKIE].value if AUTH_COOKIE in jar else '')
 
-    def respond(self, data, status=200, mime=None, csp=APP_CSP):
+    def respond(self, data, status=200, mime=None):
         if mime is None:
             data = json.dumps(data, ensure_ascii=False).encode()
             mime = 'application/json; charset=utf-8'
-        self.headers.extend([('Content-Type',mime),('Content-Security-Policy',csp)])
+        self.headers.extend([('Content-Type',mime),('Content-Security-Policy',APP_CSP)])
         if isinstance(data, bytes):
             self.headers.append(('Content-Length', str(len(data))))
             body = [data]
@@ -569,12 +569,6 @@ class Request:
                     db.execute('DELETE FROM codex_keys WHERE uid=?',(user['id'],))
                     self.new_session(db,user['id'])
                     return self.respond({'ok':True})
-                if path == '/api/maintenance/retire-imports':
-                    check_role(user,'admin')
-                    if user['id']!=1 or local_setup:
-                        raise Problem('Только для владельца.',403)
-                    from .retire_imports import retire
-                    return self.respond(retire(db,args))
                 if path == '/api/users/delete':
                     return self.respond(delete_user(db,user,args))
                 if path == '/api/users':

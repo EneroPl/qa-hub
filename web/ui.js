@@ -38,7 +38,7 @@ const esc=t=>String(t??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&
 const brand=`<a class="brand" href="/"><img src="/brand.svg" alt=""><span>Yourgood <b>QA</b></span></a>`;
 const names={admin:'Администратор',tester:'Тестировщик',viewer:'Наблюдатель'};
 const verdicts={ok:'Принять',fix:'На доработку',other:'Без вердикта'};
-const badge=r=>`<span class="pill ${r.verdict||''}" title="${esc(r.decision)}">${['ok','fix'].includes(r.verdict)?icon(r.verdict):''}${verdicts[r.verdict]||'Архив'}</span>`;
+const badge=r=>`<span class="pill ${r.verdict||''}" title="${esc(r.decision)}">${['ok','fix'].includes(r.verdict)?icon(r.verdict):''}${verdicts[r.verdict]||verdicts.other}</span>`;
 const date=day=>day?day.split('-').reverse().join('.'):'—';
 const size=n=>(n/1048576).toLocaleString('ru',{maximumFractionDigits:1})+' МиБ';
 const avatar=name=>`<span class="avatar">${esc(name.split(/\s+/).map(w=>w[0]).join('').slice(0,2).toUpperCase())}</span>`;
@@ -114,7 +114,7 @@ function historyPanel(r){
    <div class="between">${badge(r)}<span class="muted">${r.checks||0} критериев</span></div>
    <dl><dt>Баги задачи</dt><dd>${r.bugs??'—'}</dd><dt>Попутные находки</dt><dd>${r.side??'—'}</dd><dt>Технические замечания</dt><dd>${r.technical??'—'}</dd>
    <dt>Ветка</dt><dd>${esc(r.branch||'—')}</dd><dt>Сборка</dt><dd>${esc(r.frontend?.slice(0,10)||'—')}</dd>
-   <dt>Статус в отчёте${r.asof?' от '+esc(r.asof):''}</dt><dd>${esc(r.status||'Нет данных')}</dd>
+   <dt>Дата проверки</dt><dd>${date(r.day)}</dd>
    <dt>Релиз в отчёте</dt><dd>${esc(r.release||'Нет данных')}</dd></dl>
    ${pf(r.task)?`<a class="btn" rel="noopener noreferrer" target="_blank" href="${pf(r.task)}">${icon('out')}Задача в Planfix</a>`:''}
    <div>${r.history.map((v,i)=>`<div class="between history"><div><a class="name" href="${link(v)}">v${v.version}${v.rev>1?' · редакция '+v.rev:''}${i?'':' · текущая'}</a>
@@ -279,7 +279,7 @@ function amount(n,one,few,many){
   return n+' '+({one,few}[plurals.select(n)]||many)
 }
 const arrow=`<span class="disclosure">${icon('down')}</span>`;
-// One read-only workspace for a release snapshot, published reports and imported scenarios.
+// Release snapshot and test scenarios from published Markdown reports.
 const platformNames={pc:'ПК',mobile:'Мобильный веб',a14:'Android 14',a16:'Android 16'};
 const platformLabel=id=>Object.hasOwn(platformNames,id)?platformNames[id]:id;
 const reviewKey=(c,platform)=>JSON.stringify([String(c.task),c.release,c.id,platform]);
@@ -350,7 +350,7 @@ async function checksPage(nav){
   let filter=location.hash==='#reports'?'reports':location.hash==='#regression'?'cases':'all';
   let selected=items.find(item=>item.id===requested);
   if(selected)grid.classList.add('reading');
-  const storageKey='qa.review.v1.'+me.id;
+  const storageKey='qa.review.v2.'+me.id;
   let marks=new Map();
   try{marks=new Map(JSON.parse(sessionStorage.getItem(storageKey)||'[]'))}catch{}
   const repeatButton=$('.repeat-list');
@@ -659,7 +659,7 @@ async function act(b){
       staged=null;dlg.close();await route();toast('Отчёт опубликован')
     }finally{b.disabled=false}
   }
-  if(type==='logout'){await api('logout',{});try{sessionStorage.removeItem('qa.review.v1.'+me.id)}catch{}login()}
+  if(type==='logout'){await api('logout',{});try{sessionStorage.removeItem('qa.review.v2.'+me.id)}catch{}login()}
   if(type==='password')modal('Пароль учётной записи',`<form id="pwd" class="stack"><p>Логин <b>${esc(me.login)}</b></p>
     ${session.setup?'':pwd('Текущий пароль','old')}${pwd('Новый пароль от 10 символов')}${pwd('Повторите пароль','confirm')}
     ${session.codexCreated||session.codexDevices?.length?'<p class="info">Смена пароля отключит все устройства Codex.</p>':''}

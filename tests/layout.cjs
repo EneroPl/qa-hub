@@ -83,7 +83,11 @@ async function run() {
     assert.equal(await page.locator('[data-act=remove-member]').count(),2);
     await page.locator('[data-act=edit]').first().click();
     assert.equal(await page.locator('#person [name=active]').count(),0);
-    await page.keyboard.press('Escape');
+    const editing=page.waitForRequest(r=>r.method()==='POST' && r.url()===origin+'/api/users');
+    await page.locator('#person select').selectOption('viewer');
+    await page.locator('#person .primary').click();
+    assert.deepEqual((await editing).postDataJSON(),{id:longest.id,role:'viewer',password:''});
+    await page.locator('dialog').waitFor({state:'hidden'});
     await page.locator('[data-act=remove-member]').first().click();
     assert.ok((await page.locator('dialog').innerText()).includes(longest.login));
     assert.equal(await page.locator('dialog .actions [data-act=close]:focus').count(),1);

@@ -98,7 +98,6 @@ dd{text-align:right}
 .trail{min-height:62px;background:white;border-bottom:1px solid var(--edge);padding:9px 20px;gap:13px}
 .trail .current{min-width:0;flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-weight:580}
 .trail .btn{height:36px}
-iframe{display:block;width:100%;border:0;background:white;flex:1;min-height:0}
 .viewer{display:flex;flex-direction:column;height:100dvh}
 .columns{display:grid;grid-template-columns:clamp(320px,31%,360px) minmax(0,1fr);gap:22px;align-items:start}
 .columns>.stack{gap:22px}

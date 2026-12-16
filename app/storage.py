@@ -158,7 +158,7 @@ def metadata(row):
     item = json.loads(row['payload'])
     item.pop('sha', None)
     return dict(**item, id=row['id'], rev=row['rev'], created=row['created'],
-                author=row['name'] or 'Импорт', uid=row['uid'])
+                author=row['name'] or 'Без автора', uid=row['uid'])
 
 
 def dismissed(db,report):
@@ -214,7 +214,7 @@ def plan(db, info, user):
     return 'retest', old['id']
 
 
-def publish(db, src, info, uid=None, revision=1, created=None):
+def publish(db, src, info, uid, revision=1):
     dest = location(info['sha'])
     if not dest.exists():
         tmp = TEMP / (secrets.token_hex(20)+'.part')
@@ -231,7 +231,7 @@ def publish(db, src, info, uid=None, revision=1, created=None):
             tmp.unlink(missing_ok=True)
     ident=db.execute("""INSERT INTO reports(task,version,rev,sha,payload,uid,created)
       VALUES(?,?,?,?,?,?,?)""", (info['task'], info['version'], revision, info['sha'],
-      json.dumps(info, ensure_ascii=False), uid, created or int(time.time()))).lastrowid
+      json.dumps(info, ensure_ascii=False), uid, int(time.time()))).lastrowid
     if revision>1:
         carry_dismissals(db,info,revision,ident,dest)
     return ident
