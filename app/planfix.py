@@ -58,6 +58,8 @@ PAGE_SIZE = 100
 FINISHED = {'выполнена', 'выполненная', 'завершена', 'завершенная', 'done', 'completed'}
 _job = {}
 _last_manual = {}
+_book_queue = {}
+_book_results = {}
 _lock = threading.Lock()
 _last = 0.0
 _batch = threading.local()
@@ -169,8 +171,9 @@ def fetch(rid, *, release=False, offset=None, children=False):
     for attempt in range(3):
         time.sleep(max(0, 1.1 - (time.monotonic() - _last)))
         _last = time.monotonic()
-        with _lock:
-            _job['requests']=_job.get('requests',0)+1
+        if not getattr(_batch,'personal',False):
+            with _lock:
+                _job['requests']=_job.get('requests',0)+1
         try:
             return read_once(rid,release,offset,children,attempt==2)
         except ssl.SSLCertVerificationError:
@@ -404,12 +407,14 @@ def progress(started=None):
 
 
 def _update(**values):
+    if getattr(_batch,'personal',False):
+        return
     with _lock:
         _job.update(values)
 
 
 @connection_batch()
-def snapshot(rid, task=None, fast=False, *, automatic=False):
+def snapshot(rid, task=None, fast=False, *, automatic=False, release_data=None):
     from .quality import observe
     if task:
         with database() as db:
@@ -427,7 +432,7 @@ def snapshot(rid, task=None, fast=False, *, automatic=False):
         _update(done=1,total=1)
         return
 
-    tag, status, tasks = fetch(rid, release=True)
+    tag, status, tasks = release_data or fetch(rid, release=True)
     if not scheduled(status):
         fast=False
     items = {}
@@ -518,23 +523,26 @@ def _run(ids, task, descriptions=False,fast=False,automatic=False,lease=None):
                 _last_manual.update(_job)
 
 
+def _lease():
+    """Both slots can be alive during a rollout. Never hold a SQLite lock during HTTP."""
+    if os.name=='posix':
+        import fcntl
+        lease=(storage.DATA/'planfix.lock').open('a')
+        try:
+            fcntl.flock(lease,fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            lease.close()
+            raise Problem('Уже идёт обновление Planfix.',429) from None
+        return lease
+
+
 def _begin(ids, task=None, descriptions=False,fast=False,automatic=False):
     if not enabled():
         raise Problem('Токен Planfix не настроен на сервере.',503)
     with _lock:
-        if _job.get('running'):
+        if _job.get('running') or _book_queue:
             raise Problem('Дождитесь завершения текущего обновления.',429)
-        # Both production slots can be alive during a rollout. Keep one Planfix
-        # reader across processes, without holding a SQLite lock during HTTP.
-        lease=None
-        if os.name=='posix':
-            import fcntl
-            lease=(storage.DATA/'planfix.lock').open('a')
-            try:
-                fcntl.flock(lease,fcntl.LOCK_EX | fcntl.LOCK_NB)
-            except BlockingIOError:
-                lease.close()
-                raise Problem('Уже идёт обновление Planfix.',429) from None
+        lease=_lease()
         _job.update(running=True,release=ids[0],task=task,done=0,total=0,fast=fast,automatic=automatic,
                     requests=0,reused=0,batched=0,elapsedMs=0,
                     tag='',error='',started=time.time_ns()//1000000)
@@ -547,6 +555,139 @@ def _begin(ids, task=None, descriptions=False,fast=False,automatic=False):
             _job['running']=False
             raise
         return _job.copy()
+
+
+def _subscriptions(db,uid):
+    selected={}
+    for rid,tid in db.execute('''SELECT rid,task FROM subscriptions JOIN users ON uid=users.id
+                                  WHERE uid=? AND active=1 AND role IN ('admin','tester')
+                                  ORDER BY rid,task''',(uid,)):
+        selected.setdefault(rid,[]).append(tid)
+    return selected
+
+
+def book_progress(uid):
+    with _lock:
+        return _book_results.get(uid,{}).copy()
+
+
+def request_book(db,user):
+    if user['role']=='viewer':
+        raise Problem('Обновлять задачи могут тестировщики и администраторы.',403)
+    if not enabled():
+        raise Problem('Planfix не настроен на сервере.',503)
+    uid=user['id']
+    selected=_subscriptions(db,uid)
+    if not selected:
+        raise Problem('Нет задач для обновления.',409)
+    with _lock:
+        if uid not in _book_queue:
+            # A single FIFO worker waits for any ongoing release refresh. No personal
+            # release IDs, per-task errors or counts are placed in the public sync job.
+            _book_queue[uid]=selected
+            _book_results[uid]=dict(running=True,waiting=True,done=0,total=sum(map(len,selected.values())),
+                                    failed=[],removed=0,error='',started=time.time_ns()//1000000)
+            if len(_book_queue)==1:
+                try:
+                    threading.Thread(target=_book_worker,name='planfix-subscriptions',daemon=True).start()
+                except Exception:
+                    del _book_queue[uid],_book_results[uid]
+                    raise
+        return _book_results[uid].copy()
+
+
+@connection_batch()
+def _refresh_selection(rid,keys,advance):
+    from .quality import observe
+    with database() as db:
+        row=db.execute('SELECT * FROM releases WHERE id=?',(rid,)).fetchone()
+    tag,status,members=fetch(rid,release=True)
+    if not row or row['tag']!=tag:
+        raise Problem('Изменился тег релиза. Обновите доску релиза целиком.',409)
+    items=json.loads(row['items'])
+    selected=[k for k in keys if k in members and k in items]
+    if not scheduled(status):
+        # The scheduler won't revisit a completed release. Take its usual final
+        # full snapshot so that it never freezes partially updated data.
+        snapshot(rid,release_data=(tag,status,members))
+        return [],len(keys)-len(selected)
+    headers=task_headers(selected)
+    failed=[]
+    for index,key in enumerate(keys,1):
+        if key not in selected:
+            items.pop(key,None)
+        else:
+            try:
+                items[key]=track_return(items[key],task_details(key,headers.get(key)))
+            except Problem as exc:
+                if exc.status==429:
+                    raise
+                failed.append(key)
+        advance(index)
+    # Keep the full release sync timestamp. A task-only refresh never claims the
+    # remaining tasks have been checked or clears an earlier release-wide error.
+    with database() as db:
+        if not db.execute('''UPDATE releases SET items=?,status=?
+                             WHERE id=? AND items=? AND tag=? AND status=?''',
+                          (json.dumps(items,ensure_ascii=False),status,rid,row['items'],tag,row['status'])).rowcount:
+            raise Problem('Состав релиза изменился. Повторите обновление.',409)
+        observe(db,rid,row)
+    return failed,len(keys)-len(selected)
+
+
+def _book_worker():
+    _batch.personal=True
+    while True:
+        with _lock:
+            if not _book_queue:
+                return
+            uid=next(iter(_book_queue))
+            selected=_book_queue[uid]
+            result=_book_results[uid]
+        def update(**fields):
+            with _lock:
+                result.update(fields)
+        lease=None
+        try:
+            while True:
+                with _lock:
+                    if not _job.get('running'):
+                        try:
+                            lease=_lease()
+                            break
+                        except Problem as exc:
+                            if exc.status!=429:
+                                raise
+                time.sleep(1)
+            with database() as db:
+                current=_subscriptions(db,uid)
+            update(waiting=False)
+            for rid,requested in selected.items():
+                keys=[k for k in requested if k in current.get(rid,())]
+                base=result['done']+len(requested)-len(keys)
+                if not keys:
+                    update(done=base)
+                    continue
+                try:
+                    failed,removed=_refresh_selection(rid,keys,lambda i:update(done=base+i))
+                    update(failed=result['failed']+failed,removed=result['removed']+removed)
+                except Problem as exc:
+                    update(error=str(exc),failed=result['failed']+keys)
+                    if exc.status==429:
+                        break
+                update(done=base+len(keys))
+        except Exception:
+            log.exception('Could not refresh subscribed tasks')
+            update(error='Не удалось завершить обновление. Повторите запрос.')
+        finally:
+            if lease:
+                lease.close()
+            with _lock:
+                result.update(running=False,waiting=False)
+                del _book_queue[uid]
+                idle=not _book_queue
+        if idle:
+            return
 
 
 def request_sync(db, user, args):

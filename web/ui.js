@@ -453,7 +453,7 @@ document.addEventListener('submit',async e=>{
 });
 let navigation=0;
 async function route(){
-  const nav=++navigation;clearTimeout(refreshTimer);clearTimeout(bookTimer);
+  const nav=++navigation;clearTimeout(refreshTimer);clearTimeout(bookTimer);clearTimeout(bookSyncTimer);
   dismissMenu();dlg.close();
   try{
     if(location.hash.startsWith('#join='))return join();

@@ -327,6 +327,7 @@ function card({t,item}){
         ${t.nested?`<span>Подпункты · ${t.nestedDone}/${t.nested}</span>`:''}
         ${count?`<span>В отчёте QA · ${count}</span>`:''}</div>`:''}
     </a>
+    ${!bug&&!board.subscriptionClosed?ticketBell(t):''}
   </article>`
 }
 function syncNote(r){

@@ -549,6 +549,8 @@ class Request:
                 if path == '/api/preview':
                     return self.respond(preview(db,user,env))
                 args = self.body()
+                if path == '/api/taskbook/sync':
+                    return self.respond(planfix.request_book(db,user),202)
                 if path == '/api/taskbook/subscription':
                     return self.respond(taskbook.subscribe(db,user['id'],args))
                 if path == '/api/taskbook/read':
@@ -581,6 +583,8 @@ class Request:
                 if path == '/api/invitations':
                     return self.respond(invitations(db,user,args,origin))
             else:
+                if path == '/api/taskbook/sync':
+                    return self.respond(planfix.book_progress(user['id']))
                 if path == '/api/taskbook/unread':
                     return self.respond(dict(unread=taskbook.unread(db,user['id'])))
                 if path == '/api/taskbook':
@@ -618,8 +622,7 @@ class Request:
                 if m:
                     db.execute('BEGIN')
                     data=board.build(db,int(m[1]),m[2])
-                    if m[2]:
-                        data.update(taskbook.membership(db,user['id'],int(m[1]),m[2],data['status']))
+                    taskbook.membership(db,user['id'],data,m[2])
                     return self.respond(data)
                 if path == '/api/reports':
                     return self.respond(catalog(db))

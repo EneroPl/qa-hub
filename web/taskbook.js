@@ -1,7 +1,39 @@
 'use strict';
-let bookTimer,bookData,bookOwner,bookRequest=0;
+let bookTimer,bookData,bookOwner,bookRequest=0,bookSyncTimer,bookSync;
 let bookFilter='unread',bookMobile='tasks',bookFolded=false;
 const taskLink=t=>`#releases/${t.release}/${t.id}?from=taskbook`;
+
+function ticketBell(t){
+  const label=t.subscribed?'Отписаться от задачи':'Подписаться на задачу';
+  return `<button type="button" class="ticket-bell" data-act="book-card" aria-pressed="${!!t.subscribed}"
+    title="${label}" aria-label="${label} №${t.id}" ${t.followingPending?'disabled':''}>${icon('bell')}</button>`
+}
+
+async function changeSubscription(onCard,button,nav){
+  const release=board,tid=button.closest('.ticket')?.dataset.task;
+  const task=onCard?release.tasks.find(t=>t.id===tid):release.tasks[0];
+  const target=onCard?task:release;
+  if(!target||target.followingPending)return;
+  target.followingPending=true;
+  try{
+    const data=await api('taskbook/subscription',{release:release.id,task:task.id,subscribe:!target.subscribed});
+    if(nav!==navigation||release!==board)return;
+    target.subscribed=data.subscribed;
+    taskbookBadge(data.unread);
+    if(!onCard)$('#subscription').innerHTML=subscriptionControl(release);
+    toast(data.subscribed?'Задача добавлена в задачник':'Подписка отменена')
+  }finally{
+    delete target.followingPending;
+    if(onCard&&nav===navigation&&release===board){
+      const current=$('.ticket[data-task="'+task.id+'"] .ticket-bell');
+      if(current){
+        const focused=current===document.activeElement,card=current.parentElement;
+        current.outerHTML=ticketBell(task);
+        if(focused)$('.ticket-bell',card).focus({preventScroll:true})
+      }
+    }
+  }
+}
 
 function subscriptionControl(data){
   if(data.subscriptionClosed)return `<p class="muted">${icon('archive')} Релиз закрыт. Подписки завершены.</p>`;
@@ -50,6 +82,51 @@ function watchTaskbook(){
     }catch{ /* Keep the last consistent view and retry on the next tick. */ }
     if(me&&nav===navigation)watchTaskbook()
   },30000)
+}
+
+function paintBookSync(){
+  const btn=$('[data-act=book-refresh]'),status=$('.book-sync-status');
+  if(!btn||!status)return;
+  const job=bookSync;
+  btn.disabled=!!job?.running;
+  btn.classList.toggle('turn',btn.disabled);
+  status.hidden=!job;
+  if(!job)return;
+  const failed=job.failed||[];
+  status.classList.toggle('error',!!job.error||!!failed.length);
+  if(job.running){
+    status.innerHTML=job.waiting?'В очереди на обновление из Planfix…':
+      `Обновляем подписки · ${job.done} из ${job.total}<progress aria-label="Проверено задач" value="${job.done}" max="${job.total}"></progress>`
+  }else{
+    status.textContent=[job.error,failed.length?'Не обновились задачи №'+failed.join(', №'):
+      (job.error?'':`Сверено задач · ${job.done} из ${job.total}`),
+      job.removed?'Исключено из релиза · '+job.removed:''].filter(Boolean).join(' ')
+  }
+}
+
+function trackBookSync(job,nav){
+  if(nav!==navigation||!me)return;
+  clearTimeout(bookSyncTimer);
+  bookSync=job;
+  paintBookSync();
+  bookSyncTimer=setTimeout(async()=>{
+    try{
+      const current=await api('taskbook/sync');
+      if(nav!==navigation||!me)return;
+      if(current.running){trackBookSync(current,nav);return}
+      bookSync=current.started===job.started?current:{error:'Сверка прервалась. Повторите обновление.'};
+      paintBookSync();
+      const rev=++bookRequest;
+      const data=await readTaskbook(bookFilter,bookData.events.length);
+      if(nav!==navigation||rev!==bookRequest)return;
+      renderTaskbook(data);
+      if(!data.tasks.length)toast('Список подписок обновлён')
+    }catch{
+      if(nav!==navigation||!me)return;
+      bookSync={error:'Не удалось получить результат. Обновите страницу.'};
+      paintBookSync()
+    }
+  },1400)
 }
 
 function bookTicket(t){
@@ -112,7 +189,10 @@ function chronicle(data){
     </div>
     <div class="chronicle-body">
       <div class="book-filters"><button type="button" role="switch" aria-label="Только непрочитанные" aria-checked="${bookFilter==='unread'}" data-act="book-filter">
-        <span>Все</span><i></i><span>Непрочитанные</span></button></div>
+        <span>Все</span><i></i><span>Непрочитанные</span></button>
+        ${editable()&&session.connected?`<button class="text-btn" data-act="book-refresh" title="Обновить все задачи по подпискам из Planfix" aria-label="Обновить все задачи по подпискам из Planfix">${icon('sync')}<span>Обновить</span></button>`:''}
+      </div>
+      <div class="book-sync-status" role="status" hidden></div>
       <div class="notices">${notices||`<div class="empty">${icon(bookFilter==='unread'?'ok':'history')}<h3>${bookFilter==='unread'?'Нет непрочитанных':'Событий пока нет'}</h3>
         <p class="muted">Здесь появятся задачи, поступившие на первый тест или ретест.</p></div>`}
         ${data.more?button('book-more','Показать ещё','down'):''}</div>
@@ -145,6 +225,7 @@ function renderTaskbook(data){
         <a class="btn primary" href="#releases">${icon('board')}Выбрать задачу в релизе</a></div>`}
     </section>`;
   if(!data.tasks.length)return;
+  paintBookSync();
   const folded=foldedLanes();
   for(const lane of el.querySelectorAll('.lane')){
     setFolded(lane,folded.has(lane.dataset.lane));
@@ -164,24 +245,26 @@ async function taskbookPage(nav){
   }
   const data=await readTaskbook(bookFilter);
   if(nav!==navigation)return;
+  bookSync=null;
   document.title='Задачник · Yourgood QA';
   shell('taskbook',`<div class="taskbook ${session.preferences?.compact?'dense':''}"></div>`);
-  renderTaskbook(data)
+  renderTaskbook(data);
+  if(data.sync?.running)trackBookSync(data.sync,nav)
 }
 
 async function taskbookAction(b){
   const nav=navigation,act=b.dataset.act,rev=++bookRequest;
   b.disabled=true;
   try{
-    if(act==='book-follow'){
-      const data=await api('taskbook/subscription',{release:board.id,task:board.tasks[0].id,subscribe:!board.subscribed});
-      if(nav!==navigation)return;
-      board.subscribed=data.subscribed;
-      taskbookBadge(data.unread);
-      $('#subscription').innerHTML=subscriptionControl(board);
-      toast(data.subscribed?'Задача добавлена в задачник':'Подписка отменена');
+    if(act==='book-refresh'){
+      if(bookSync?.running)return;
+      bookSync={running:true,waiting:true};
+      paintBookSync();
+      try{trackBookSync(await api('taskbook/sync',{}),nav)}
+      catch(e){if(nav===navigation){bookSync={error:e.message};paintBookSync()}}
       return
     }
+    if(act==='book-card'||act==='book-follow')return await changeSubscription(act==='book-card',b,nav);
     if(act==='book-tab'||act==='book-collapse'){
       if(act==='book-tab')bookMobile=b.dataset.view;
       else bookFolded=!bookFolded;
@@ -204,5 +287,5 @@ async function taskbookAction(b){
       $('.notices').scrollTop=0;
       $('[data-act=book-filter]').focus({preventScroll:true})
     }
-  }finally{b.disabled=false}
+  }finally{b.disabled=act==='book-refresh'&&!!bookSync?.running}
 }

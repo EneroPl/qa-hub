@@ -1,6 +1,7 @@
 """Only synthetic releases and accounts in an isolated database."""
 import json
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from unittest.mock import patch
@@ -11,6 +12,7 @@ from test_hub import Browser
 BOOK='/api/taskbook'
 SUB=BOOK+'/subscription'
 READ=BOOK+'/read'
+SYNC=BOOK+'/sync'
 ON=dict(release=800,task='901',subscribe=True)
 
 
@@ -23,6 +25,9 @@ class TaskbookTests(unittest.TestCase):
                     self.enterContext(patch.object(mod,key,value))
         self.enterContext(patch.object(server,'EXTERNAL',''))
         self.enterContext(patch.object(planfix,'_job',{}))
+        self.enterContext(patch.object(planfix,'_book_results',{}))
+        self.enterContext(patch.object(planfix,'_book_queue',{}))
+        self.enterContext(patch.object(planfix,'enabled',return_value=True))
         server.attempts.clear()
         storage.init()
         self.user=Browser(self)
@@ -41,6 +46,76 @@ class TaskbookTests(unittest.TestCase):
 
     def notices(self,show='all',user=None):
         return (user or self.user).request(BOOK,headers={'QUERY_STRING':'show='+show})['events']
+
+    def wait_for_sync(self):
+        for _ in range(250):
+            result=self.user.request(SYNC)
+            if not result['running']:
+                return result
+            time.sleep(.02)
+        self.fail('Taskbook refresh did not finish')
+
+    def test_scoped_refresh_queued_and_partial_failure(self):
+        self.user.request(SYNC,{},409)
+        self.members.update({'902':self.task,'903':self.task})
+        self.sync()
+        self.sync(rid=801)
+        self.user.request(SUB,ON)
+        self.user.request(SUB,dict(ON,task='902'))
+        self.user.request(SUB,dict(ON,task='903',release=801))
+        self.assertEqual([t['subscribed'] for t in self.user.request('/api/board/800')['tasks']],[True,True,False])
+        self.dev.update(status='Выполненная',done=True)
+        def read_task(key,header):
+            if key=='902':
+                raise storage.Problem('Ошибка',502)
+            return self.task.copy()
+        def read_release(rid,release):
+            return ('v3.34.0' if rid==800 else 'v3.35.0'),'В работе',self.members
+        with patch.object(planfix,'fetch',side_effect=read_release),\
+             patch.object(planfix,'task_headers',return_value={}),\
+             patch.object(planfix,'task_details',side_effect=read_task) as fetch:
+            planfix._job.update(running=True,automatic=True)
+            first=self.user.request(SYNC,dict(release=801,task='902'),202)
+            self.assertTrue(first['waiting'])
+            self.assertEqual(first['total'],3)
+            self.assertEqual(self.user.request(SYNC,{},202)['started'],first['started'])
+            planfix._job.update(running=False)
+            result=self.wait_for_sync()
+            self.assertEqual([c.args[0] for c in fetch.call_args_list],['901','902','903'])
+        self.assertEqual(result['done'],3)
+        self.assertEqual(result['failed'],['902'])
+        self.assertEqual(self.user.request(BOOK)['unread'],2)
+        self.assertEqual({t['id']:t['status'] for t in self.user.request(BOOK)['tasks']},
+                         {'901':'Выполненная','902':'В работе','903':'Выполненная'})
+        self.assertEqual(self.user.request('/api/board/800/903')['tasks'][0]['completed'],0)
+        self.assertNotIn('failed',self.user.request('/api/sync'))
+
+    def test_refresh_checks_membership_and_closed_releases(self):
+        self.sync(rid=801)
+        self.user.request(SUB,ON)
+        self.user.request(SUB,dict(ON,release=801))
+        with patch.object(planfix,'fetch',side_effect=[('v3.34.0','В работе',{}),('v3.35.0','Архив',self.members)]),\
+             patch.object(planfix,'task_details',return_value=self.task) as detail:
+            self.user.request(SYNC,{},202)
+            self.wait_for_sync()
+            detail.assert_called_once_with('901',None)
+        self.assertFalse(self.user.request(BOOK)['tasks'])
+        self.assertTrue(self.user.request('/api/board/801')['subscriptionClosed'])
+
+    def test_taskbook_does_not_freeze_a_partial_final_release(self):
+        previous=self.user.request('/api/sync')
+        self.user.request(SUB,ON)
+        self.members['902']=self.task
+        with patch.object(planfix,'fetch',return_value=('v3.34.0','Завершённая',self.members)) as root,\
+             patch.object(planfix,'task_headers',return_value={}),\
+             patch.object(planfix,'task_details',return_value=self.task) as details:
+            self.user.request(SYNC,{},202)
+            self.assertFalse(self.wait_for_sync()['error'])
+            root.assert_called_once_with(800,release=True)
+            self.assertEqual([c.args[0] for c in details.call_args_list],['901','902'])
+        self.assertFalse(self.user.request(BOOK)['tasks'])
+        self.assertEqual(len(self.user.request('/api/board/800')['tasks']),2)
+        self.assertEqual(self.user.request('/api/sync'),previous)
 
     def test_primary_transition_and_subscription_idempotence(self):
         self.user.request(SUB,ON)
@@ -169,6 +244,14 @@ class TaskbookTests(unittest.TestCase):
         self.sync()
         self.assertFalse(other.request(BOOK)['tasks'])
         self.assertFalse(other.request('/api/board/800/901')['subscribed'])
+        self.assertFalse(other.request('/api/board/800')['tasks'][0]['subscribed'])
+        planfix._book_results[1]=dict(failed=['901'])
+        self.assertFalse(other.request(SYNC))
+        self.assertFalse(other.request(BOOK)['sync'])
+        other.request(SYNC,{'uid':1},409)
+        with storage.database() as db,self.assertRaises(storage.Problem) as error:
+            planfix.request_book(db,dict(id=1,role='viewer'))
+        self.assertEqual(error.exception.status,403)
         key=self.notices()[0]['id']
         other.request(READ,dict(id=key,read=True),404)
         other.request(SUB,{**ON,'uid':1})
@@ -178,6 +261,7 @@ class TaskbookTests(unittest.TestCase):
         Browser(self).request(BOOK,None,401)
         token=self.user.request('/api/codex',dict(action='create'))['token']
         Browser(self).request(SUB,ON,403,{'HTTP_X_QA_CODEX':token})
+        Browser(self).request(SYNC,{},403,{'HTTP_X_QA_CODEX':token})
         uid=other.request('/api/me')['user']['id']
         self.user.request('/api/users/delete',dict(id=uid,login='reader',confirmed=True))
         with storage.database() as db:

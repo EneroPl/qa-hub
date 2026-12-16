@@ -82,9 +82,15 @@ def card(release,tid,item,since):
                 openBugs=sum(not n['done'] and bool(planfix.BUG.match(n['name'])) for n in nodes))
 
 
-def membership(db,uid,rid,tid,status):
-    row=db.execute('SELECT 1 FROM subscriptions WHERE uid=? AND rid=? AND task=?',(uid,rid,tid)).fetchone()
-    return dict(subscribed=bool(row),subscriptionClosed=closed(status))
+def membership(db,uid,data,tid):
+    """Decorate only the signed-in user's board, never a shared snapshot or QA Kit response."""
+    watched={r[0] for r in db.execute('SELECT task FROM subscriptions WHERE uid=? AND rid=?',(uid,data['id']))}
+    data['subscriptionClosed']=closed(data['status'])
+    if tid:
+        data['subscribed']=tid in watched
+    else:
+        for t in data['tasks']:
+            t['subscribed']=t['id'] in watched
 
 
 def unread(db,uid):
@@ -176,4 +182,5 @@ def page(db,uid,query):
                  created=e['created'],read=e['viewed'] is not None) for e in rows[:50]
             if (e['rid'],e['task']) in cards]
     return dict(tasks=sorted(cards.values(),key=lambda c:(c['since'],c['id']),reverse=True),
-                events=events,more=len(rows)>50,unread=unread(db,uid),stale=stale)
+                events=events,more=len(rows)>50,unread=unread(db,uid),stale=stale,
+                sync=planfix.book_progress(uid))

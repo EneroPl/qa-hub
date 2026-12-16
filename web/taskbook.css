@@ -3,6 +3,17 @@ nav a[href="/#taskbook"]{position:relative}
 #subscription .btn{width:100%}
 #subscription .following{border-color:#bed2fa;background:var(--soft);color:var(--deep)}
 #subscription .following:hover{background:#e3ebff}
+.ticket-bell{position:absolute;top:3px;right:4px;display:grid;place-items:center;width:34px;height:34px;color:var(--dim);border-radius:8px;background:#fff}
+.ticket-bell svg{width:17px;height:17px}
+.ticket-bell:hover,.ticket-bell:focus-visible{color:var(--deep);background:var(--soft)}
+.ticket-bell[aria-pressed=true]{color:var(--blue)}
+.ticket-bell[aria-pressed=true] svg{fill:currentColor}
+.ticket:has(.ticket-bell) .ticket-no>svg:last-child{visibility:hidden}
+.dense .ticket-bell{top:1px;right:2px;height:30px;width:30px}
+@media(hover:hover) and (pointer:fine){
+ .ticket:not(:hover,:focus-within) .ticket-bell[aria-pressed=false]{opacity:0;pointer-events:none}
+ .ticket:not(:hover,:focus-within):has(.ticket-bell[aria-pressed=false]) .ticket-no>svg:last-child{visibility:visible}
+}
 #app:has(.taskbook) .wrap{width:min(1760px,96%)}
 #app:has(.taskbook) .top .wrap{min-height:62px}
 main.wrap:has(.taskbook){padding-block:20px}
@@ -30,6 +41,12 @@ main.wrap:has(.taskbook){padding-block:20px}
 .book-filters i:after{content:"";background:white;border-radius:50%;width:15px;height:15px}
 .book-filters button[aria-checked=true] i{background:var(--blue);justify-content:flex-end}
 .book-filters [aria-checked=true] span:last-child,.book-filters [aria-checked=false] span:first-child{color:var(--ink);font-weight:650}
+.book-filters [data-act=book-refresh]{margin-left:auto;gap:5px;color:var(--blue);font-size:12.5px}
+.book-filters [data-act=book-refresh] svg{width:15px}
+.book-sync-status{margin:0 2px 12px;color:var(--dim);font-size:12.5px;overflow-wrap:anywhere}
+.book-sync-status.error{color:#a12d44}
+.book-sync-status progress{display:block;accent-color:var(--blue);width:100%;height:8px;margin-top:4px}
+@media(max-width:360px){.book-filters [data-act=book-refresh] span{display:none}.book-filters [data-act=book-refresh]{min-width:36px;justify-content:center}}
 .notices{padding:0 5px 5px 1px;overflow-y:auto;max-height:max(320px,calc(100dvh - 228px));scrollbar-width:thin;scrollbar-color:#bcc9d6 transparent;overscroll-behavior:contain}
 .notices>h3{font-size:15px;letter-spacing:-.2px;margin:18px 3px 9px}
 .notices>h3:first-child{margin-top:0}

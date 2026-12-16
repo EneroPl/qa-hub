@@ -105,7 +105,8 @@ async function run() {
     page.on('request',req=>{if(req.method()!=='GET')writes.push(req.method()+' '+req.url())});
     await visit('/','.empty');
     assert.deepEqual(await page.locator('nav a').allTextContents(),['Релизы','Задачник','Настройки']);
-    data.me.user=sample;
+    data.me.user={...sample,role:'tester'};
+    data.me.connected=true;
     data.taskbook={tasks:[],events:[],more:false,unread:0,stale:[]};
     await visit('/#taskbook','.book-welcome');
     await check('book-empty');
@@ -126,6 +127,7 @@ async function run() {
     ];
     await page.reload();
     await page.locator('.notice').first().waitFor();
+    assert.equal(await page.locator('[data-act=book-refresh]').count(),1);
     const switcher=page.getByRole('switch',{name:'Только непрочитанные'});
     await switcher.click();
     await page.locator('[role=switch][aria-checked=false]').waitFor();
@@ -236,7 +238,9 @@ async function run() {
     await check('upload',[320,360,600,768,1366]);
     await page.keyboard.press('Escape');
     await check('board');
-    assert.equal(await page.locator('.ticket button,[draggable=true]').count(),0);
+    assert.equal(await page.locator('.ticket button:not(.ticket-bell),[draggable=true]').count(),0);
+    assert.equal(await page.locator('.ticket-bell').count(),3);
+    assert.equal(await page.locator('.ticket a button').count(),0);
     assert.equal(await page.locator('.ring b').innerText(),'33,3%');
     const labels=()=>page.locator('.lane-label').allTextContents();
     const changeRelease=async id=>{
@@ -257,6 +261,15 @@ async function run() {
     };
     assert.ok(await lanes.evaluate(el=>el.scrollWidth>el.clientWidth));
     const devCard=page.locator('.ticket[data-task="100001"] strong');
+    const devBell=page.locator('.ticket[data-task="100001"] .ticket-bell');
+    await page.mouse.move(0,0);
+    assert.equal(await devBell.evaluate(el=>getComputedStyle(el).opacity),'0');
+    await devCard.hover();
+    assert.equal(await devBell.evaluate(el=>getComputedStyle(el).opacity),'1');
+    await drag(devBell,-260);
+    assert.ok(await readLeft()>=250);
+    assert.deepEqual(writes,[],'Panning from the bell must not change a subscription');
+    await lanes.evaluate(el=>el.scrollLeft=0);
     await drag(devCard,-260);
     assert.ok(await readLeft()>=250);
     assert.equal(await page.locator('.task-detail').count(),0);
@@ -308,6 +321,7 @@ async function run() {
     await page.locator('.lane h3').getByText('На доработку').waitFor();
     await page.locator('.m-open').click();
     await page.locator('.ticket[data-issue="pf-task-46"]').waitFor();
+    assert.equal(await page.locator('.ticket-bell').count(),0);
     const bugLabels=await labels();
     assert.ok(!(await page.locator('.ticket[data-issue="pf-task-46"] .ticket-foot').innerText()).includes('В работе'));
     assert.deepEqual(bugLabels,['Очередь','В работе','На паузе','На ревью','Выполненная','Завершенная']);
@@ -323,6 +337,7 @@ async function run() {
     await page.locator('.go-back').click();
     await page.locator('.segmented a[href="#bugs/22"]').click();
     await page.locator('[data-lane="Major"]').waitFor();
+    assert.equal(await page.locator('.ticket-bell').count(),0);
     const severityLabels=await labels();
     assert.ok(!(await page.locator('[data-lane="Major"] .ticket-foot').first().innerText()).includes('Major'));
     await changeRelease(21);
@@ -340,7 +355,7 @@ async function run() {
     await check('task');
     data.me.user=sample;
     await visit('/#releases/22','.ticket');
-    assert.equal(await page.locator('.ticket button, [data-act=qa-sync], [data-act=upload]').count(),0);
+    assert.equal(await page.locator('.ticket button:not(.ticket-bell), [data-act=qa-sync], [data-act=upload]').count(),0);
     await planButton.click();
     await page.locator('.md-case').waitFor();
     assert.equal(await page.locator('[data-md=edit],[data-md=start],[data-md=save]').count(),0);
