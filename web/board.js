@@ -1,9 +1,11 @@
 'use strict';
 // Included before ui.js. Render only plain text from Planfix and report registries.
-let board, showingBugs=false, selection='', query='', grouping='status', boardContext='', refreshTimer;
+let board, showingBugs=false, planfixMode=false, selection='', query='', grouping='status', boardContext='', refreshTimer;
 const when=time=>new Date(time*1000).toLocaleString('ru-RU',{day:'numeric',month:'short',hour:'2-digit',minute:'2-digit'});
 const editable=()=>me.role!=='viewer';
-const boardUrl=(id,bugs=showingBugs)=>'#'+(bugs?'bugs':'releases')+'/'+id;
+const boardUrl=(id,bugs=showingBugs,pfBugs=planfixMode)=>'#'+(bugs?(pfBugs?'pfbugs':'bugs'):'releases')+'/'+id;
+const pfIssues=t=>t.planfixIssues||[];
+const openBugs=bugs=>bugs.filter(b=>!b.done).length;
 const pfButton=(id,label)=>pf(id)?`<a class="pf-link" href="${pf(id)}" target="_blank" rel="noreferrer">${esc(label)} ${icon('out')}</a>`:'';
 function releaseOptions(current){
   return (session.releases||[]).map(r=>`<option value="${r.id}" ${current===r.id?'selected':''}>${esc(r.tag)}</option>`).join('')
@@ -35,7 +37,7 @@ function planfixSettings(){
   </section>`
 }
 async function releasePage(nav){
-  const [,mode,requested,task]=location.hash.split('?')[0].match(/^#(releases|bugs)(?:\/(\d+)(?:\/(\d+))?)?$/)||[];
+  const [,mode,requested,task]=location.hash.split('?')[0].match(/^#(releases|bugs|pfbugs)(?:\/(\d+)(?:\/(\d+))?)?$/)||[];
   const releases=session.releases||[];
   const rid=Number(requested)||session.preferences?.pinned||releases[0]?.id;
   document.title='Релизы · Yourgood QA';
@@ -50,9 +52,9 @@ async function releasePage(nav){
   }
   const data=await api('board/'+rid+(task?'/'+task:''));
   if(nav!==navigation)return;
-  showingBugs=mode==='bugs';board=data;
+  planfixMode=mode==='pfbugs';showingBugs=planfixMode||mode==='bugs';board=data;
   if(boardContext!==(mode||'releases')+rid+':'+me.id){
-    boardContext=(mode||'releases')+rid+':'+me.id;selection='';query='';grouping=showingBugs?'severity':'status'
+    boardContext=(mode||'releases')+rid+':'+me.id;selection='';query='';grouping=mode==='bugs'?'severity':'status'
   }
   document.title=(task?'№'+task+' · ':'')+board.tag+' · Yourgood QA';
   if(task)taskPage(board.tasks[0]);else drawBoard();
@@ -68,7 +70,7 @@ function progressPanel(){
   const all=board.tasks, total=all.length, done=all.filter(t=>t.readiness==='ready').length;
   const untested=all.filter(t=>t.readiness==='untested').length, pending=all.filter(unfinished).length;
   const unknown=all.some(t=>t.readiness==='unknown');
-  const bugs=all.flatMap(t=>t.issues).length;
+  const bugs=all.flatMap(pfIssues);
   const percent=total?Math.min(done===total?100:99.9,Math.round(1000*done/total)/10):0;
   const metric=(key,n,label,symbol)=>`<button data-act="qa-filter" data-key="${key}" class="metric m-${key}" aria-pressed="${selection===key}">
     <span>${icon(symbol)}${label}</span><b>${n}</b></button>`;
@@ -78,12 +80,13 @@ function progressPanel(){
       <span><strong>Готовность релиза</strong><span>${unknown?'Обновите данные из Planfix':done+' из '+total+' готовы'}</span></span>
     </button>
     ${metric('ready',done,'Готовы','ok')}${metric('pending',pending,'Не завершены','pause')}
-    ${metric('untested',untested,'Без тестов','dot')}${metric('open',bugs,'Баги в отчётах','bug')}
+    ${metric('untested',untested,'Без тестов','dot')}${metric('open',unknown?'—':openBugs(bugs),'Открытые баги PF','bug')}
   </section>`
 }
 function drawBoard(){
   const r=board;
   const count=r.tasks.reduce((n,t)=>n+t.issues.length,0);
+  const pfCount=r.tasks.some(t=>t.readiness==='unknown')?'—':r.tasks.flatMap(pfIssues).length;
   const warning=r.error;
   const canSync=editable()&&session.connected;
   shell('board',`<div class="dashboard ${session.preferences?.compact?'dense':''}">
@@ -100,14 +103,16 @@ function drawBoard(){
     ${progressPanel()}
     <div class="board-tools">
       <div class="segmented"><a href="${boardUrl(r.id,false)}" ${!showingBugs?'aria-current="page"':''}>${icon('board')}Задачи <b>${r.tasks.length}</b></a>
-      <a href="${boardUrl(r.id,true)}" ${showingBugs?'aria-current="page"':''}>${icon('bug')}Баги <b>${count}</b></a></div>
+      <a href="${boardUrl(r.id,true,true)}" ${planfixMode?'aria-current="page"':''}>Баги Planfix <b>${pfCount}</b></a>
+      <a href="${boardUrl(r.id,true,false)}" ${showingBugs&&!planfixMode?'aria-current="page"':''}>Баги QA <b>${count}</b></a></div>
       ${search('Поиск задач и багов')}
       <label class="choose group-by">${icon('filters')}<span></span>${icon('down')}
         <select id="group-by" aria-label="Группировка">
-          ${showingBugs?'<option value="severity">По серьёзности</option><option value="parent">По задачам</option>':'<option value="status">Статусы Planfix</option><option value="readiness">Готовность</option><option value="verdict">Вердикты QA</option>'}
+          ${showingBugs?(planfixMode?'<option value="status">Статусы Planfix</option>':'<option value="severity">По серьёзности</option>')+'<option value="parent">По задачам</option>':'<option value="status">Статусы Planfix</option><option value="readiness">Готовность</option><option value="verdict">Вердикты QA</option>'}
         </select>
       </label>
     </div>
+    ${showingBugs?`<p class="board-hint">${planfixMode?'Статусы из чек-листов и подзадач Planfix. Открытые пункты влияют на готовность.':'Находки из отчётов QA. Некоторые могут совпадать с багами Planfix. На готовность влияют только данные Planfix.'}</p>`:''}
     <div id="filter-tag"></div><div id="kanban"></div>
     </div>`);
   $('#release-picker').onchange=e=>location.hash=boardUrl(e.target.value);
@@ -120,18 +125,18 @@ function drawBoard(){
 }
 
 function taskCards(){
-  const list=board.tasks.flatMap(t=>showingBugs?t.issues.map(item=>({item,t})): [{item:t,t}]);
+  const list=board.tasks.flatMap(t=>showingBugs?(planfixMode?pfIssues(t):t.issues).map(item=>({item,t})): [{item:t,t}]);
   const q=query.trim().toLowerCase().replace(/^№|^#|^.*\/task\//,'');
   return list.filter(({item,t})=>
-    (!q||[t.id,t.name,t.status,item.code,item.title,item.severity,item.priority].join(' ').toLowerCase().includes(q))&&
-    (!selection||selection===t.readiness||(selection==='pending'&&unfinished(t))))
+    (!q||[t.id,t.name,t.status,item.code,item.title,item.status,item.severity,item.priority].join(' ').toLowerCase().includes(q))&&
+    (!selection||selection===t.readiness||(selection==='pending'&&unfinished(t))||(selection==='open'&&planfixMode&&!item.done)))
 }
 function category({t,item}){
   if(grouping==='parent')return '№'+t.id+' · '+t.name;
   if(grouping==='severity')return item.severity||'Не указана';
   if(grouping==='readiness')return readinessLabels[t.readiness]||'Нет данных';
   if(grouping==='verdict')return t.report?verdicts[t.report.verdict]||'Без вердикта':'Без отчёта';
-  return t.status||'Статус не указан'
+  return (planfixMode?item.status:t.status)||'Статус не указан'
 }
 function laneStyle(label){
   if(grouping==='parent')return [0,'review','test'];
@@ -152,12 +157,13 @@ function laneStyle(label){
 }
 function drawCards(){
   const items=taskCards();
-  const filters={ready:'Готовы',pending:'Не завершены',untested:'Без тестов'};
+  const filters={ready:'Готовы',pending:'Не завершены',untested:'Без тестов',open:'Открытые баги Planfix'};
   $('#filter-tag').innerHTML=selection||query?`<div class="row filtered">${selection?esc(filters[selection])+' · ':''}Найдено ${items.length} ${button('qa-reset','Сбросить','close','text-btn')}</div>`:'';
-  for(const b of document.querySelectorAll('.metric'))b.setAttribute('aria-pressed',b.dataset.key===selection||(showingBugs&&b.dataset.key==='open'));
+  for(const b of document.querySelectorAll('.metric'))b.setAttribute('aria-pressed',b.dataset.key===selection);
   const el=$('#kanban');
   if(!items.length){
-    el.innerHTML=`<div class="empty panel">${icon(showingBugs?'bug':'search')}<h3>${query||selection?'Нет совпадений':showingBugs?'В отчётах нет багов по задачам':'В релизе пока нет задач'}</h3>${showingBugs?`<a href="${boardUrl(board.id,false)}">Вернуться к задачам</a>`:''}</div>`;
+    const empty=planfixMode?(board.tasks.some(t=>t.readiness==='unknown')?'Обновите данные Planfix':selection==='open'?'Все баги закрыты':'В Planfix нет отмеченных багов'):showingBugs?'В отчётах нет багов по задачам':'В релизе пока нет задач';
+    el.innerHTML=`<div class="empty panel">${icon(showingBugs?'bug':'search')}<h3>${query||(selection&&selection!=='open')?'Нет совпадений':empty}</h3>${showingBugs?`<a href="${boardUrl(board.id,false)}">Вернуться к задачам</a>`:''}</div>`;
     return
   }
   const groups=new Map();
@@ -177,15 +183,19 @@ function drawCards(){
 function card({t,item}){
   const bug=!!item.key, r=t.report, count=t.issues.length;
   const label=bug?item.title:t.name;
-  const tone=bug?'red':t.readiness==='ready'?'green':'';
+  const tone=bug?(item.done?'green':'red'):t.readiness==='ready'?'green':'';
+  const pfTotal=pfIssues(t).length, pfOpen=openBugs(pfIssues(t));
   const dest=boardUrl(board.id)+'/'+t.id+(bug?'?issue='+item.key:'');
   return `<article class="ticket ${tone}" data-task="${t.id}" data-issue="${item.key||''}">
     <a draggable="false" href="${dest}"><div class="ticket-no">${icon(bug?'bug':'test')}${esc(bug?item.code:'№'+t.id)}
       ${r&&!bug?`<span class="ticket-ver">${icon('reports')}v${r.version}</span>`:''}${icon('next')}</div>
       <strong>${esc(label)}</strong>
-      <div class="ticket-foot">${bug?`<span class="severity">${esc([item.priority,item.severity].filter(Boolean).join(' · ')||'Баг')}</span> №${t.id}`:
-      `${resultLabel(t)}${count?`<span class="open-count">${icon('bug')}${count}</span>`:''}`}
-      ${grouping!=='status'||showingBugs?`<span>${esc(t.status)}</span>`:''}</div>
+      <div class="ticket-foot">${bug?`<span class="severity ${item.done?'resolved':''}">${esc(item.status||[item.priority,item.severity].filter(Boolean).join(' · ')||'Баг')}</span> №${t.id}`:resultLabel(t)}
+      ${grouping!=='status'&&!planfixMode?`<span>${esc(t.status)}</span>`:''}</div>
+      ${!bug&&(pfTotal||count||t.nested)?`<div class="bug-breakdown">
+        ${pfTotal?`<span class="${pfOpen?'pf-open':'resolved'}">${icon('bug')}Planfix · открыто ${pfOpen} из ${pfTotal}</span>`:''}
+        ${t.nested?`<span>Подпункты · ${t.nestedDone}/${t.nested}</span>`:''}
+        ${count?`<span>В отчёте QA · ${count}</span>`:''}</div>`:''}
     </a>
   </article>`
 }
@@ -233,18 +243,18 @@ async function boardAction(b){
     case 'qa-filter':{
       const key=b.dataset.key;
       query='';$('#query').value='';
-      selection=key==='open'||selection===key?'':key;
-      if(showingBugs!==(key==='open')){
-        const target=boardUrl(board.id,!showingBugs);
+      selection=selection===key?'':key;
+      if((key==='open'&&!planfixMode)||(key!=='open'&&showingBugs)){
+        const target=boardUrl(board.id,key==='open',true);
         boardContext=target.slice(1).replace('/','')+':'+me.id;
-        grouping=showingBugs?'readiness':'severity';
+        grouping=key==='open'?'status':'readiness';
         location.hash=target
       }else drawCards();
       return
     }
     case 'qa-connect':return modal('Подключить релиз',`<form id="release-sync" class="stack">
       <label class="form">Номер или ссылка на релиз Planfix<input name="release" required maxlength="180" placeholder="Номер карточки релиза"></label>
-      <p class="muted">Участники QA Hub увидят номера, названия и статусы задач и прямых подзадач релиза, а также пункты чек-листов. Изменения в Planfix не вносятся.</p>
+      <p class="muted">Участники QA Hub увидят номера, названия и статусы задач, вложенных подзадач и пунктов чек-листов. Изменения в Planfix не вносятся.</p>
       ${msg}<button class="btn primary">Получить задачи</button></form>`);
     case 'qa-sync':
       b.disabled=true;
@@ -253,10 +263,10 @@ async function boardAction(b){
         watchRefresh(job,!!b.dataset.release)
       }catch(e){b.disabled=false;toast(e.message)}
       return;
-    case 'qa-about':return modal('Готовность релиза',`<p>Процент показывает, сколько задач релиза готовы. У каждой задачи проверяем прямые подзадачи и пункты верхнего уровня в чек-листе Planfix. Вложенные баги отдельно не считаем.</p>
+    case 'qa-about':return modal('Готовность релиза',`<p>Процент показывает долю готовых задач релиза. Для каждой задачи проверяем все уровни подзадач и чек-листов Planfix, включая вложенные баги.</p>
       <p>Для готовности достаточно одного пункта, если он единственный. Все подзадачи должны быть в статусе «Выполненная» или «Завершенная», все обычные пункты должны быть отмечены. Без пунктов задача считается непротестированной.</p>
       <p>Когда у готовой задачи появляется открытый пункт, после обновления она возвращается в работу. Статус родительской задачи и отчёты QA на процент не влияют.</p>
-      <p>В счётчик багов входят находки по задаче из последних отчётов. Попутные и технические замечания учитываются отдельно на странице задачи. Статус исправления по количеству багов определить нельзя.</p>`)
+      <p>В Planfix считаем багами пункты, чьи названия начинаются с Bug, «Баг» или «Дефект». Остальные пункты тоже влияют на готовность. Вкладка «Баги QA» показывает находки из отчётов отдельно, без суммирования с Planfix.</p>`)
   }
 }
 
@@ -266,6 +276,19 @@ function testRows(checks){
   return checks.map(c=>`<div class="check-line"><strong>${esc(c.name)}</strong><div class="outcomes">${c.results.map(r=>
     `<span class="test-cell ${Object.hasOwn(cellNames,r.status)?r.status:''}">${esc(r.platform)} · ${esc(Object.hasOwn(cellNames,r.status)?cellNames[r.status]:r.status||'Нет результата')}</span>`).join('')}</div></div>`).join('')
 }
+function planfixRows(rows, focus){
+  return rows.map(c=>{
+    const status=c.status||(c.done?'Выполнено':'Не выполнено');
+    const label=`<div class="pf-item ${c.done?'checked':''}" ${c.key&&c.key===focus?'id="focus-check"':''}>
+      ${icon(c.done?'ok':c.bug?'bug':'dot')}
+      <span>${c.status?pfButton(c.id,'№'+c.id):''}${esc(c.name)}</span><small>${esc(status)}</small>
+    </div>`;
+    if(!c.children?.length)return label;
+    return `<div class="pf-branch">${label}<details open>
+      <summary>${arrow} Подпункты ${c.nested?`· выполнено ${c.nestedDone} из ${c.nested}`:`· ${c.children.length}`}</summary>
+      <div>${planfixRows(c.children,focus)}</div></details></div>`
+  }).join('')
+}
 function taskPage(t){
   const r=t.report;
   const requested=new URLSearchParams(location.hash.split('?')[1]).get('issue');
@@ -274,19 +297,23 @@ function taskPage(t){
     <summary>${icon('bug')}<span><small>${esc([i.code,i.priority,i.severity].filter(Boolean).join(' · '))}</small><strong>${esc(i.title)}</strong></span>${arrow}</summary>
     <div class="stack"><p>${esc(i.summary||'Подробности в отчёте')}</p></div></details>`).join('');
   shell('board',`<article class="task-detail">
-    <a class="go-back" href="${boardUrl(board.id)}">${icon('back')} ${showingBugs?'Баги':'Задачи'} · ${esc(board.tag)}</a>
+    <a class="go-back" href="${boardUrl(board.id)}">${icon('back')} ${planfixMode?'Баги Planfix':showingBugs?'Баги QA':'Задачи'} · ${esc(board.tag)}</a>
     <div class="between wrapline detail-head"><h1>${esc(t.name)}</h1>${pfButton(t.id,'№'+t.id+' в Planfix')}</div>
     <div class="sync-progress" role="status" hidden></div>
+    ${board.error?`<p class="error">${esc(board.error)} Данные задачи от ${when(t.updated)}.</p>`:''}
     <div class="detail-grid">
       <div class="stack">
         <section class="box stack pf-checks">
           <div class="between wrapline"><h2>Чек-лист Planfix</h2>${resultLabel(t)}</div>
-          ${t.checklist?.length?`<progress value="${t.completed}" max="${t.total}" aria-label="Выполнение чек-листа"></progress>
+          ${t.readiness==='unknown'?'<p class="muted">Обновите задачу для загрузки вложенных пунктов.</p>':t.checklist?.length?`<progress value="${t.completed}" max="${t.total}" aria-label="Выполнение чек-листа"></progress>
+            <div class="pf-tally">
+              <span>Основных пунктов <b>${t.checklist.length}</b></span>
+              <span>Выполнено подпунктов <b>${t.nestedDone||0} из ${t.nested||0}</b></span>
+              <span class="${openBugs(pfIssues(t))?'pf-open':''}">Открыто багов Planfix <b>${openBugs(pfIssues(t))} из ${pfIssues(t).length}</b></span>
+            </div>
             ${t.readiness==='reopened'?'<p class="return-note">Ранее все пункты были закрыты. После обновления появились незавершённые пункты.</p>':''}
-            <div>${t.checklist.map(c=>`<div class="pf-item ${c.done?'checked':''}">${icon(c.done?'ok':'dot')}
-              <span>${c.status?pfButton(c.id,'№'+c.id):''}${esc(c.name)}</span>
-              <small>${esc(c.status||(c.done?'Выполнено':'Не выполнено'))}</small></div>`).join('')}</div>`:
-            `<p class="muted">${t.readiness==='untested'?'В задаче нет подзадач и пунктов чек-листа. Задача не готова к релизу.':'Обновите задачу, чтобы загрузить подзадачи и чек-лист из Planfix.'}</p>`}
+            <div>${planfixRows(t.checklist,requested)}</div>`:
+            '<p class="muted">В задаче нет подзадач и пунктов чек-листа. Задача не готова к релизу.</p>'}
         </section>
         <section class="box stack test-result">
           <div class="between wrapline"><h2>Отчёт QA</h2>${r?badge(r):'<span class="pill">Без отчёта</span>'}</div>
@@ -297,7 +324,7 @@ function taskPage(t){
             `<p>${t.otherReport?'По задаче есть другие версии. Для этого релиза отчёт не определён.':'Отчёт по этой задаче ещё не опубликован.'}</p>
             <div class="row wrapline">${editable()?button('upload','Загрузить отчёт','upload','btn primary'):''}${t.otherReport?`<a href="/reports/${t.id}">Другой отчёт</a>`:''}</div>`}
         </section>
-        ${r?`<section class="box"><h2>Баги по задаче · ${t.issues.length}</h2>${bugRows||'<p class="muted">В этой версии багов по задаче нет.</p>'}</section>
+        ${r?`<section class="box"><h2>Баги из отчёта QA · ${t.issues.length}</h2>${bugRows||'<p class="muted">В этой версии багов по задаче нет.</p>'}</section>
         <section class="box"><h2>Проверки из отчёта · ${t.checks.length}</h2>${testRows(t.checks)}</section>`:''}
       </div>
       <aside class="box stack"><h2>Задача №${t.id}</h2>
@@ -307,5 +334,6 @@ function taskPage(t){
         ${button('qa-copy','Ссылка на задачу','link')}
       </aside>
     </div></article>`);
-  if(selected)$('#focus-issue').scrollIntoView({block:'center'});else window.scrollTo(0,0)
+  const focus=$('#focus-check')||$('#focus-issue');
+  if(focus)focus.scrollIntoView({block:'center'});else window.scrollTo(0,0)
 }

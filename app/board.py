@@ -5,7 +5,7 @@ import re
 from functools import lru_cache
 
 from .reports import REGISTRY, safe
-from .planfix import task_checks
+from .planfix import task_checks, walk
 from .storage import catalog, location, Problem
 
 
@@ -78,8 +78,9 @@ def report_for(group, tag, unique):
 def readiness(checklist, reopened=False):
     if checklist is None:
         return dict(readiness='unknown',completed=0,total=0)
-    total = len(checklist)
-    completed = sum(item['done'] is True for item in checklist)
+    rows = list(walk(checklist))
+    total = len(rows)
+    completed = sum(item['done'] is True for item in rows)
     if not total:
         state = 'untested'
     elif completed == total:
@@ -91,6 +92,40 @@ def readiness(checklist, reopened=False):
     else:
         state = 'pending'
     return dict(readiness=state,completed=completed,total=total)
+
+
+BUG = re.compile(r'^(?:\[\s*)?(?:bug|баг|дефект)(?:\b|_)',re.I)
+
+
+def planfix_summary(source, detail=False):
+    roots = task_checks(source)
+    complete = bool(source.get('treeLoaded')) and roots is not None
+    result = readiness(roots if complete else None, source.get('reopened'))
+    roots = roots or []
+    bugs = []
+    nested = 0
+    nested_done = 0
+    for node in walk(roots):
+        key=('pf-task-' if 'status' in node else 'pf-item-')+str(node['id'])
+        bug=bool(BUG.match(node['name']))
+        if bug:
+            bugs.append(dict(key=key,title=node['name'],done=node['done'],
+                             code='№'+str(node['id']) if 'status' in node else 'Пункт',
+                             status=node.get('status') or ('Выполнено' if node['done'] else 'Открыт')))
+        if detail:
+            node['key']=key
+            node['bug']=bug
+    for root in roots:
+        children=list(walk(root.get('children',[])))
+        closed=sum(i['done'] for i in children)
+        nested+=len(children)
+        nested_done+=closed
+        if detail:
+            root.update(nested=len(children),nestedDone=closed)
+    result.update(treeLoaded=complete,planfixIssues=bugs,nested=nested,nestedDone=nested_done)
+    if detail:
+        result['checklist']=roots
+    return result
 
 
 def build(db, rid, only=None):
@@ -119,12 +154,10 @@ def build(db, rid, only=None):
                 issues = [{**bug,'key':str(report['id'])+'-'+bug['key']} for bug in bugs]
             else:
                 report = None
-        checks_pf = task_checks(source)
         item = dict(id=task, name=source['name'], status=source['status'], updated=source['updated'],
                     report=report, issues=issues, otherReport=bool(group and not report),
-                    **readiness(checks_pf, source.get('reopened')))
+                    **planfix_summary(source, bool(only)))
         if only:
             item['checks'] = checks
-            item['checklist'] = checks_pf
         tasks.append(item)
     return dict(tasks=tasks,synced=r['synced'],error=r['error'],tag=r['tag'],status=r['status'],id=rid)

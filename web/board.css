@@ -239,3 +239,36 @@ main.wrap:has(>.dashboard){padding-top:29px}
 .goal strong{font-size:15px}
 @media(max-width:1020px){.goal strong{font-size:14px}}
 @media(max-width:600px){.pf-item{display:grid;grid-template-columns:auto minmax(0,1fr);gap:3px 8px}.pf-item small{grid-column:2;margin:0;max-width:100%}.readiness{font-size:11px}}
+.board-hint{font-size:13px;color:var(--dim);margin:0;line-height:1.5}
+.board-tools{flex-wrap:wrap}
+.board-tools .field{min-width:120px}
+.board-tools .segmented a{white-space:nowrap}
+.bug-breakdown,.pf-tally{display:flex;gap:5px 9px;flex-wrap:wrap;color:var(--dim);font-size:12px;line-height:1.5}
+.bug-breakdown{border-top:1px solid var(--edge);padding-top:7px;width:100%}
+.bug-breakdown span{display:inline-flex;align-items:center;gap:4px}
+.bug-breakdown svg{width:13px;height:13px}
+.pf-open{color:#b73549;font-weight:550}
+.resolved{color:#087253}
+.severity.resolved{background:#e5f7ef}
+.pf-tally span{background:var(--fog);padding:6px 9px;border-radius:7px}
+.pf-tally b{font-variant-numeric:tabular-nums;padding-left:3px;white-space:nowrap}
+.pf-tally .pf-open{background:#fff1f2}
+.pf-branch>details{border-left:2px solid #dae4f4;margin:0 0 11px 9px;padding-left:16px}
+.pf-branch .pf-branch .pf-branch>details{margin-left:0;border-left:0;padding:0}
+.pf-branch summary{display:flex;align-items:center;gap:6px;padding:3px 0 9px;font-size:13px;line-height:1.4;color:var(--dim);cursor:pointer}
+.pf-branch summary svg{width:15px;height:15px}
+.pf-branch details[open]>summary .disclosure{transform:rotate(180deg)}
+.pf-branch .pf-item{font-size:14px}
+#focus-check{background:#edf4ff;outline:2px solid #b7cfff;border-radius:8px;padding-inline:7px}
+@media(max-width:1000px){
+  .segmented a{font-size:13px;gap:5px;padding-inline:8px}
+  .board-tools .field{max-width:none;flex:1}
+}
+@media(max-width:850px){.board-tools .segmented{flex-basis:100%;width:100%}.segmented a{flex:1}}
+@media(max-width:470px){
+  .board-tools .segmented a{gap:4px;font-size:12px;padding:5px 1px;flex:auto;white-space:normal;text-align:center}
+  .segmented a svg{display:none}.segmented b{font-size:11px;min-width:16px;padding:0 3px}
+  .pf-branch>details{margin-left:4px;padding-left:9px}
+  .pf-tally{display:grid;gap:4px}
+  .pf-tally span{display:flex;justify-content:space-between}
+}

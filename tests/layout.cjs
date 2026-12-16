@@ -132,10 +132,12 @@ async function run() {
     data.me.planfix='https://example.planfix.ru';
     const bug={key:'1-1',title:'Ошибка в выборе способа доставки',code:'QA-001',severity:'Major'};
     const entry={id:'100001',name:report.title,status:'Разработка',updated:Date.now()/1000,issues:[bug],checks:[],report,readiness:'untested',total:0,completed:0,checklist:[]};
+    const pfBug={key:'pf-task-46',title:'Bug: Документ',code:'№46',status:'В работе',done:false};
     const returned={...entry,id:'100003',name:'Проверка после доработки',status:'Выполненная',
-      readiness:'reopened',total:2,completed:1,report:null,issues:[],checklist:[
+      readiness:'reopened',total:3,completed:2,nested:1,nestedDone:0,report:null,issues:[],planfixIssues:[pfBug],checklist:[
         {id:44,name:'Разработка',done:true,status:'Завершенная'},
-        {id:45,name:'Тестирование '+ 'Я'.repeat(80),done:false,status:'В работе'}]};
+        {id:45,name:'Тестирование '+ 'Я'.repeat(80),done:true,status:'Выполненная',nested:1,nestedDone:0,
+         children:[{...pfBug,id:46,name:pfBug.title,bug:true}]}]};
     const board={...data.me.releases[0],status:'В работе',tasks:[entry,returned,{...entry,id:'100002',name:'Я'.repeat(80),status:'Очередь разработки',readiness:'ready',total:1,completed:1,report:null,issues:[]}]};
     data['board/22']=board;
     data['board/22/100001']={...board,tasks:[entry]};
@@ -148,8 +150,8 @@ async function run() {
     assert.equal(await page.locator('.ticket').count(),1);
     await page.locator('.ticket .reopened').click();
     await page.locator('.return-note').waitFor();
-    assert.equal(await page.locator('.pf-item.checked').count(),1);
-    assert.equal(await page.locator('.pf-item a').last().getAttribute('href'),'https://example.planfix.ru/task/45');
+    assert.equal(await page.locator('.pf-item.checked').count(),2);
+    assert.equal(await page.locator('.pf-item a').last().getAttribute('href'),'https://example.planfix.ru/task/46');
     assert.equal(await page.locator('.pf-item small').last().innerText(),'В работе');
     await check('reopened');
     await page.locator('.go-back').click();
@@ -157,6 +159,11 @@ async function run() {
     await page.locator('#group-by').selectOption('verdict');
     await page.locator('.lane h3').getByText('На доработку').waitFor();
     await page.locator('.m-open').click();
+    await page.locator('.ticket[data-issue="pf-task-46"] a').click();
+    await page.locator('#focus-check').waitFor();
+    assert.equal(await page.locator('#focus-check a').getAttribute('href'),'https://example.planfix.ru/task/46');
+    await page.locator('.go-back').click();
+    await page.locator('.segmented a[href="#bugs/22"]').click();
     await page.locator('.ticket[data-issue="1-1"] a').click();
     await page.locator('#focus-issue[open]').waitFor();
     assert.equal(await page.locator('.test-result a').getAttribute('href'),'/reports/100001/v1/r1');

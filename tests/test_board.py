@@ -1,5 +1,6 @@
 import json
 import os
+import ssl
 import time
 import unittest
 from unittest.mock import patch, MagicMock
@@ -18,7 +19,8 @@ class ReleaseTests(unittest.TestCase):
                 if hasattr(mod,key):
                     self.enterContext(patch.object(mod,key,value))
         self.enterContext(patch.dict(os.environ,QA_PLANFIX_ORIGIN='https://example.planfix.ru',
-                                     QA_PLANFIX_TOKEN='example-token',QA_PLANFIX_RELEASES=''))
+                                     QA_PLANFIX_TOKEN='example-token',QA_PLANFIX_RELEASES='',
+                                     QA_PLANFIX_LOCAL_LINK=''))
         self.enterContext(patch.object(planfix,'_job',{}))
         self.enterContext(patch.object(server,'EXTERNAL',''))
         storage.init()
@@ -87,6 +89,31 @@ class ReleaseTests(unittest.TestCase):
             planfix.start()
             begin.assert_not_called()
 
+    def test_local_link_authenticates_original_host_before_requests(self):
+        host='example.planfix.ru'
+        context=MagicMock()
+        sock=MagicMock()
+        with patch.dict(os.environ,QA_PLANFIX_LOCAL_LINK='1'), \
+             patch.object(planfix.socket,'AF_UNIX',1,create=True), \
+             patch.object(planfix.socket,'socket',return_value=sock), \
+             patch.object(planfix.ssl,'create_default_context',return_value=context):
+            conn=planfix.connection(host)
+            sock.connect.assert_called_once_with('/run/ygqa-planfix.sock')
+            context.wrap_socket.assert_called_once_with(sock,server_hostname=host)
+            self.assertEqual(conn.host,host)
+            conn.close()
+            context.wrap_socket.side_effect=ssl.SSLCertVerificationError('Bad host')
+            with patch.object(planfix.socket,'create_connection') as direct:
+                with self.assertRaises(storage.Problem) as err:
+                    planfix.fetch(901)
+                self.assertIn('сертификат',str(err.exception))
+                direct.assert_not_called()
+                sock.sendall.assert_not_called()
+                sock.connect.side_effect=ConnectionRefusedError()
+                fallback=planfix.connection(host)
+                self.assertIs(type(fallback),planfix.http.client.HTTPSConnection)
+                self.assertEqual(fallback.host,host)
+
     def test_profile_and_release_isolation(self):
         self.load()
         self.client.request('/api/profile',{'pinned':800,'name':'Мария','compact':True})
@@ -123,7 +150,7 @@ class ReleaseTests(unittest.TestCase):
         self.assertEqual(entry['report']['verdict'],'ok')
         self.assertEqual(entry['readiness'],'untested')
         with patch.object(planfix,'task_details',return_value={
-                'name':'Task','status':'Разработка','updated':1,'subtasks':[],'checklist':[{'name':'Test','id':1,'done':True}]}):
+                'name':'Task','status':'Разработка','updated':1,'treeLoaded':True,'subtasks':[],'checklist':[{'name':'Test','id':1,'done':True}]}):
             planfix.snapshot(800,'901')
         with storage.database() as db:
             db.execute("""UPDATE reports SET payload=json_set(payload,'$.verdict','fix')""")
@@ -149,7 +176,7 @@ class ReleaseTests(unittest.TestCase):
             self.assertEqual(conn.request.call_args.args,('POST','/rest/task/901/checklist/list'))
             self.assertEqual(json.loads(conn.request.call_args.kwargs['body'])['fields'],'id,name,parent,isDone')
 
-    def test_direct_subtasks_are_read_only_and_scoped(self):
+    def test_subtask_tree_read_only_and_scoped(self):
         conn = MagicMock()
         response = conn.getresponse.return_value
         response.status = 200
@@ -163,7 +190,7 @@ class ReleaseTests(unittest.TestCase):
         self.assertEqual(conn.request.call_args.args,('POST','/rest/task/list'))
         self.assertEqual(json.loads(conn.request.call_args.kwargs['body']), dict(
             fields='id,name,status,parent',offset=0,pageSize=100,
-            filters=[dict(type=73,operator='equal',value=901)]))
+            filters=[dict(type=307,operator='equal',value=901)]))
         self.assertEqual([s['done'] for s in result],[True]*4+[False]*5)
         self.assertEqual([s['status'] for s in result],names)
         for bad in [dict(parent=dict(id=902)),dict(status={}),dict(parent=None)]:
@@ -175,12 +202,12 @@ class ReleaseTests(unittest.TestCase):
         def child(i, status):
             return dict(id=i,name='Подзадача',status=dict(name=status),parent={'id':901})
         def update(children, *, full=False, ordinary=None):
-            calls = [dict(name='Задача',status='Выполненная',updated=2),children,ordinary or []]
+            calls = [dict(name='Задача',status='Выполненная',updated=2),children,ordinary or []]+[[] for c in children]
             if full:
                 calls.insert(0,planfix.parse(self.release,800))
             with patch.object(planfix,'fetch',side_effect=calls) as get:
                 planfix.snapshot(800,None if full else '901')
-            self.assertEqual([int(c.args[0]) for c in get.call_args_list],([800] if full else [])+[901]*3)
+            self.assertEqual([int(c.args[0]) for c in get.call_args_list],([800] if full else [])+[901]*3+[c['id'] for c in children])
             detail=self.client.request('/api/board/800/901')['tasks'][0]
             card=self.client.request('/api/board/800')['tasks'][0]
             self.assertEqual(card['readiness'], detail['readiness'])
@@ -197,8 +224,45 @@ class ReleaseTests(unittest.TestCase):
         self.assertEqual(update([dev,bug]),('partial',1,2))
         self.assertEqual(update([bug]),('pending',0,1))
         nested = dict(id=4,name='Вложенный баг',parent={'id':5},isDone=False)
-        self.assertEqual(update([dev,qa],ordinary=[nested]),('ready',2,2))
+        self.assertEqual(update([dev,qa]),('ready',2,2))
+        self.assertEqual(update([dev,qa],ordinary=[nested,dict(id=5,name='Проверки',isDone=True)]),('reopened',3,4))
         self.assertEqual(update([dev,qa],ordinary=[{**nested,'parent':None}]),('reopened',2,3))
+
+    def test_nested_bugs_and_additional_checklists(self):
+        self.load()
+        dev=dict(id=21,parent={'id':901},name='Разработка',status={'name':'Завершенная'})
+        test=dict(id=22,parent={'id':901},name='Тест',status={'name':'Выполненная'})
+        bug=dict(id=23,parent={'id':22},name='Bug: Поиск',status={'name':'На ревью'})
+        child=dict(id=1,name='Перепроверить',isDone=False,parent={'id':2})
+        parent=dict(id=2,name='[Баг] Документ',isDone=True)
+        def refresh(children,extra):
+            calls=[dict(name='Задача',status='Релиз',updated=2),children,[],[],extra]+[[]]*(len(children)-2)
+            with patch.object(planfix,'fetch',side_effect=calls) as get:
+                planfix.snapshot(800,'901')
+            self.assertEqual([c.args[0] for c in get.call_args_list[3:]],list(range(21,21+len(children))))
+            return self.client.request('/api/board/800/901')['tasks'][0]
+        self.assertEqual(refresh([dev,test],[])['readiness'],'ready')
+        detail=refresh([bug,dev,test],[child,parent])
+        self.assertEqual(detail['readiness'],'reopened')
+        self.assertEqual((detail['completed'],detail['total'],detail['nested'],detail['nestedDone']),(3,5,3,1))
+        self.assertEqual([b['done'] for b in detail['planfixIssues']],[False,True])
+        self.assertEqual(detail['checklist'][1]['children'][0]['key'],detail['planfixIssues'][0]['key'])
+        self.assertEqual(self.client.request('/api/board/800')['tasks'][0]['planfixIssues'],detail['planfixIssues'])
+        bug['status']={'name':'Выполненная'}
+        self.assertEqual(refresh([bug,dev,test],[child,parent])['readiness'],'reopened')
+        child['isDone']=True
+        self.assertEqual(refresh([bug,dev,test],[child,parent])['readiness'],'ready')
+        with patch.object(planfix,'fetch',side_effect=[dict(name='Задача'),[dev,test],[],[],storage.Problem('Timeout')]):
+            with self.assertRaises(storage.Problem):
+                planfix.snapshot(800,'901')
+        self.assertEqual(self.client.request('/api/board/800')['tasks'][0]['readiness'],'ready')
+
+    def test_disconnected_and_cyclic_trees_are_rejected(self):
+        root=dict(id=1,name='Проверки',isDone=True)
+        for items in [[{**root,'parent':2}],[{**root,'parent':2},{**root,'id':2,'parent':1}]]:
+            with patch.object(planfix,'fetch',return_value=items):
+                with self.assertRaises(storage.Problem):
+                    planfix.checklist(901)
 
     def test_legacy_snapshot_and_partial_failure(self):
         self.load()

@@ -433,7 +433,7 @@ async function route(){
       if(location.hash==='#regression'){
         cases=await api('cases');document.title='Регресс · Yourgood QA';regression();return
       }
-      if(location.hash.startsWith('#releases')||location.hash.startsWith('#bugs')||
+      if(location.hash.startsWith('#releases')||location.hash.startsWith('#bugs')||location.hash.startsWith('#pfbugs')||
          (!location.hash && (session.releases?.length||session.connected))){
         await releasePage(nav);return
       }

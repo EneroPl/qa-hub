@@ -3,6 +3,8 @@ import http.client
 import json
 import os
 import re
+import socket
+import ssl
 import threading
 import time
 
@@ -52,6 +54,33 @@ def status_name(t):
     return name.strip()[:120]
 
 
+class LocalTransport(http.client.HTTPSConnection):
+    """An optional local byte stream. Authenticate the original Planfix host before sending headers."""
+    def connect(self):
+        stream = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        try:
+            stream.settimeout(self.timeout)
+            stream.connect('/run/ygqa-planfix.sock')
+            self.sock = ssl.create_default_context().wrap_socket(stream,server_hostname=self.host)
+        except OSError:
+            stream.close()
+            raise
+
+
+def connection(host):
+    if os.getenv('QA_PLANFIX_LOCAL_LINK') == '1' and hasattr(socket,'AF_UNIX'):
+        link = LocalTransport(host, timeout=12)
+        try:
+            link.connect()
+            return link
+        except ssl.SSLCertVerificationError:
+            raise
+        except OSError:
+            link.close()
+            # Only fall back during connection setup, before sending the request.
+    return http.client.HTTPSConnection(host, timeout=10)
+
+
 def fetch(rid, *, release=False, offset=None, children=False):
     global _last
     rid = release_id(rid)
@@ -61,8 +90,9 @@ def fetch(rid, *, release=False, offset=None, children=False):
     if not enabled():
         raise Problem('Подключение Planfix не настроено на сервере.', 503)
     host = os.environ['QA_PLANFIX_ORIGIN'].rstrip('/').split('//')[1]
-    conn = http.client.HTTPSConnection(host, timeout=10)
+    conn = None
     try:
+        conn = connection(host)
         headers = {'Accept': 'application/json', 'Authorization': 'Bearer '+os.environ['QA_PLANFIX_TOKEN']}
         if offset is None:
             conn.request('GET', f'/rest/task/{rid}?fields={fields}',headers=headers)
@@ -73,7 +103,7 @@ def fetch(rid, *, release=False, offset=None, children=False):
             if children:
                 path = '/rest/task/list'
                 params.update(fields='id,name,status,parent',
-                              filters=[dict(type=73, operator='equal', value=rid)])
+                              filters=[dict(type=307, operator='equal', value=rid)])
             else:
                 path = f'/rest/task/{rid}/checklist/list'
                 params.update(fields='id,name,parent,isDone')
@@ -81,6 +111,8 @@ def fetch(rid, *, release=False, offset=None, children=False):
         response = conn.getresponse()
         if response.status in (401, 403, 405):
             raise Problem('Planfix отклонил доступ. Проверьте токен и права чтения задач.', 502)
+        if response.status == 429:
+            raise Problem('Достигнут лимит запросов Planfix. Повторите обновление позже.', 429)
         if response.status != 200:
             raise Problem(f'Planfix ответил HTTP {response.status}. Попробуйте позже.', 502)
         data = json.loads(response.read(2*1024*1024))
@@ -95,16 +127,46 @@ def fetch(rid, *, release=False, offset=None, children=False):
         if data.get('result')!='success' or t['id']!=rid or not isinstance(t['name'],str) or not t['name'].strip():
             raise ValueError()
         return dict(name=' '.join(t['name'].split())[:500],status=status_name(t),updated=int(time.time()))
+    except ssl.SSLCertVerificationError:
+        raise Problem('Не удалось подтвердить сертификат Planfix. Данные не обновлены.',502) from None
     except TimeoutError:
         raise Problem('Истекло время ожидания ответа Planfix. Проверьте соединение с сервера.', 504) from None
     except (OSError, http.client.HTTPException, RecursionError, TypeError, AttributeError, KeyError, ValueError):
         raise Problem('Не удалось прочитать список задач из Planfix.', 502) from None
     finally:
-        conn.close()
+        if conn is not None:
+            conn.close()
+
+
+def assemble(rows, root):
+    """Build a forest only if every returned record belongs to the requested tree."""
+    index = {row['id']:row for row in rows}
+    roots = []
+    for row in rows:
+        parent = row.pop('parent')
+        if parent == root:
+            roots.append(row)
+        elif parent in index:
+            index[parent].setdefault('children',[]).append(row)
+        else:
+            raise Problem('Planfix не вернул родительский пункт. Снимок не обновлён.',502)
+    if sum(1 for _ in walk(roots)) != len(rows):
+        raise Problem('Planfix вернул некорректное дерево задач.',502)
+    return roots
+
+
+def walk(roots):
+    stack = [(row,0) for row in reversed(roots)]
+    while stack:
+        row, depth = stack.pop()
+        if depth > 48:
+            raise Problem('Слишком много уровней вложенности в Planfix.',502)
+        yield row
+        stack.extend((child, depth+1) for child in reversed(row.get('children',[])))
 
 
 def checklist(tid, *, children=False):
-    """Read one level only. Planfix displays direct subtasks alongside ordinary items."""
+    """Filter 307 returns the task tree. Ordinary checklist items have their own ID space."""
     tid = release_id(tid)
     rows = []
     seen = set()
@@ -118,9 +180,11 @@ def checklist(tid, *, children=False):
             parent = item.get('parent')
             if isinstance(parent,dict):
                 parent = parent.get('id')
-            row = dict(id=item['id'], name=' '.join(item['name'].split())[:550])
+            if parent is not None and type(parent) is not int:
+                raise Problem('Некорректная связь пунктов Planfix.',502)
+            row = dict(id=item['id'], name=' '.join(item['name'].split())[:550],parent=parent or None)
             if children:
-                if parent != tid or item['id'] <= 0 or item['id'] == tid:
+                if not parent or item['id'] <= 0 or item['id'] == tid:
                     raise Problem('Planfix не подтвердил связь подзадачи с задачей.',502)
                 try:
                     status = status_name(item)
@@ -128,14 +192,12 @@ def checklist(tid, *, children=False):
                     raise Problem('Planfix не вернул статус подзадачи.',502) from None
                 row.update(status=status, done=status.casefold().replace('ё','е') in FINISHED)
             else:
-                if parent:
-                    continue
                 if type(item.get('isDone')) is not bool:
                     raise Problem('Planfix не вернул отметку выполнения пункта.',502)
                 row.update(done=item['isDone'])
             rows.append(row)
         if len(page)<PAGE_SIZE:
-            return rows
+            return assemble(rows,tid if children else None)
     raise Problem('Не удалось получить чек-лист целиком.',502)
 
 
@@ -143,12 +205,18 @@ def task_details(tid):
     item = fetch(tid,release=False)
     item['subtasks'] = checklist(tid,children=True)
     item['checklist'] = checklist(tid)
+    # Resolve and validate the whole task tree before requesting any child checklist.
+    # Don't follow checklist item IDs as task IDs.
+    for child in list(walk(item['subtasks'])):
+        extra = checklist(child['id'])
+        if extra:
+            child.setdefault('children',[]).extend(extra)
+    item['treeLoaded'] = True
     item['updated'] = int(time.time())
     return item
 
 
 def task_checks(source):
-    # Snapshots made before subtask support cannot prove either readiness or absence of tests.
     if source.get('subtasks') is None or source.get('checklist') is None:
         return None
     return source['subtasks'] + source['checklist']
@@ -157,10 +225,11 @@ def task_checks(source):
 def track_return(previous, current):
     before = task_checks(previous)
     after = task_checks(current)
-    if after and any(not c['done'] for c in after):
-        if previous.get('reopened') or (before and all(c['done'] for c in before)):
+    if after and any(not c['done'] for c in walk(after)):
+        if previous.get('reopened') or (before and previous.get('treeLoaded') and all(c['done'] for c in walk(before))):
             current['reopened'] = True
     return current
+
 
 def progress():
     with _lock:
