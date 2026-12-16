@@ -18,6 +18,22 @@ svg{height:18px;width:18px;flex:none;vertical-align:middle}
 .brand b{font-weight:680;color:var(--blue)}
 .brand img{width:34px}
 nav{gap:5px}
+nav a[href="/#inbox"]{position:relative}
+.inbox-badge{min-width:19px;padding:0 5px;border-radius:10px;background:var(--blue);color:white;font-size:11px;line-height:19px;text-align:center;font-weight:650}
+@media(max-width:980px) and (min-width:761px){
+ .top .wrap:has(.inbox-badge){gap:12px}
+ .top .wrap:has(.inbox-badge) .user .label{display:none}
+ .top nav a{padding-inline:7px;gap:6px;font-size:13px}
+}
+@media(max-width:540px){
+ .top nav a{flex-direction:column;gap:3px;padding:5px 2px;font-size:12px;position:relative}
+ .top nav a svg{display:block}
+ .top nav :is(.inbox-badge,.book-badge){position:absolute;right:2px;top:1px;left:auto;font-size:10px;line-height:16px;min-width:16px;padding:0 4px}
+}
+@media(max-width:360px){
+ .top nav{gap:2px}
+ .top nav a{font-size:11px}
+}
 nav a{display:flex;align-items:center;justify-content:center;gap:8px;color:var(--dim);font-weight:550;white-space:nowrap;min-height:40px;padding:7px 15px;border-radius:10px}
 nav a:hover,.user:hover,.user[aria-expanded=true]{background:var(--fog);color:var(--ink)}
 nav a[aria-current=page]{background:#eaf0ff;color:var(--deep);font-weight:620}

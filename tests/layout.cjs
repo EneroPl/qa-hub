@@ -22,7 +22,7 @@ async function run() {
     const data = {
       me:{user:owner, setup:false, external:true},
       users:[owner], invitations:[],
-      reports:[{...report,history:[report]}]
+      'report-history/100001':[report]
     };
     await page.route('**/*', route=>{
       const url = new URL(route.request().url());
@@ -35,7 +35,7 @@ async function run() {
         return route.fulfill({json:data[key], status:data[key] ? 200 : 401});
       const file = url.pathname.slice(1);
       if(file.startsWith('file/'))return route.fulfill({contentType:'text/markdown',body:'# QA · Пример'});
-      if(!['attachments.js','ui.js','ui.css','board.js','board.css','quality.js','quality.css','taskbook.js','taskbook.css','markdown.js','markdown.css','brand.svg',''].includes(file) && !file.startsWith('reports/')) return route.abort();
+      if(!['attachments.js','task.js','testrequest.js','ui.js','ui.css','board.js','board.css','quality.js','quality.css','taskbook.js','taskbook.css','markdown.js','markdown.css','brand.svg',''].includes(file) && !file.startsWith('reports/')) return route.abort();
       return route.fulfill({path:path.join(files, !file||file.startsWith('reports/')?'index.html':file)});
     });
     const check = async (label, sizes=widths)=>{
@@ -70,8 +70,37 @@ async function run() {
       await page.goto(origin+suffix);
       await page.locator(selector).first().waitFor();
     }
+    // A late team response must not replace the page the admin has just selected.
+    data.inbox=[];
+    await visit('/#releases','.empty');
+    let resume,waitStarted;
+    const blocked=new Promise(resolve=>resume=resolve);
+    const started=new Promise(resolve=>waitStarted=resolve);
+    await page.route('**/api/users',async route=>{
+      waitStarted();
+      await blocked;
+      await route.fulfill({json:data.users})
+    },{times:1});
+    await page.locator('nav a[href="/#settings"]').click();
+    await started;
+    await page.locator('nav a[href="/#inbox"]').click();
+    await page.locator('.inbox-list').waitFor();
+    const finished=page.waitForResponse(origin+'/api/users');
+    resume();
+    await (await finished).finished();
+    await page.evaluate(()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(()=>resolve()))));
+    assert.equal(await page.locator('nav a[aria-current]').getAttribute('href'),'/#inbox');
     await visit('/#settings','.profile');
     await check('settings');
+    for(const setup of [true,false]){
+      data.me.setup=setup;
+      await page.reload();
+      await page.locator('[data-act=profile]').click();
+      assert.equal(await page.locator('.menu [data-act=password],.menu a[href="/#inbox"]').count(),0);
+      assert.equal(await page.locator('.menu a[href="/#settings"]').count(),1);
+      assert.equal(await page.locator('#settings-profile [data-act=password]').innerText(),setup?'Задать пароль':'Сменить пароль');
+      await page.locator('[data-act=profile]').click()
+    }
     assert(!await page.locator('.people').isVisible()&&!await page.locator('.planfix').isVisible());
     await page.locator('#prefs [name=name]').fill('Временное имя');
     await page.locator('button[data-section=connections]').click();
@@ -123,7 +152,23 @@ async function run() {
     await visit('/','.book-welcome');
     assert.equal(await page.locator('nav a[aria-current]').innerText(),'Дашборд');
     await visit('/#releases','.empty');
-    assert.deepEqual(await page.locator('nav a').allTextContents(),['Дашборд','Релизы','Настройки']);
+    assert.deepEqual(await page.locator('nav a').allTextContents(),['Дашборд','Релизы','На разборе','Настройки']);
+    data.inbox=[{id:9,title:'Проверка корзины',author:sample.name,created:1797426540}];
+    data['inbox/9']={choices:[],keywords:[],text:'# QA · Проверка корзины'};
+    data.me.inboxCount=1;
+    await page.locator('nav a[href="/#inbox"]').click();
+    await page.locator('.inbox-link').waitFor();
+    assert.equal(await page.locator('nav [aria-current] .inbox-badge').innerText(),'1');
+    await check('inbox',[320,360,768,1366]);
+    await page.locator('.inbox-link').click();
+    await page.locator('.inbox-detail').waitFor();
+    assert.equal(await page.locator('nav [aria-current]').getAttribute('href'),'/#inbox');
+    await check('inbox-item',[320,360,768,1366]);
+    data.inbox=[];
+    data.me.inboxCount=0;
+    await page.locator('.go-back').click();
+    await page.locator('.inbox-list .empty').waitFor();
+    assert.equal(await page.locator('nav .inbox-badge').count(),0);
     data.me.user={...sample,role:'tester'};
     data.me.connected=true;
     data.taskbook={tasks:[],events:[],more:false,unread:0,stale:[]};
@@ -211,7 +256,8 @@ async function run() {
     await visit('/#settings','.profile');
     await page.locator('button[data-section=connections]').click();
     await check('integrations',[320,360,600,768,1366]);
-    assert.deepEqual(await page.locator('.planfix .schedule').allTextContents(),['Каждые 15 мин','Только вручную']);
+    assert.equal(await page.locator('#settings-connections .schedule,#settings-connections a[href*="releases"],#settings-connections [data-act=qa-connect],.settings-page a[href="/#inbox"]').count(),0);
+    assert(!/v3\.3[34]\.0/.test(await page.locator('#settings-connections').innerText()));
     const bug={key:'1-1',title:'Ошибка в выборе способа доставки',code:'QA-001',severity:'Major'};
     const entry={id:'100001',name:report.title,status:'Разработка',updated:Date.now()/1000,issues:[bug],checks:[],report,readiness:'untested',total:0,completed:0,checklist:[]};
     const pfBug={key:'pf-task-46',title:'Bug: Документ',code:'№46',status:'В работе',done:false};
@@ -241,6 +287,7 @@ async function run() {
     data['board/22']={...board,tasks:[entry,board.tasks[2]]};
     await visit('/#releases/22','.ticket');
     await checkBoardFit(5);
+    assert.equal(await page.locator('.source-line .schedule').innerText(),'Каждые 15 мин');
     const planButton=page.locator('.sync-actions [data-act=qa-plan]');
     await planButton.click();
     await page.locator('.md-case').waitFor();
@@ -405,9 +452,25 @@ async function run() {
     assert.equal(await page.locator('.test-result a').getAttribute('href'),'/reports/100001/v1/r1');
     await check('task');
     data.me.user=sample;
-    await visit('/#releases/22','.ticket');
-    assert.equal(await page.locator('.ticket button:not(.ticket-bell), [data-act=qa-sync], [data-act=upload]').count(),0);
-    await planButton.click();
+    const restricted=[];
+    page.on('request',r=>{
+      if(/\/api\/(?:taskbook|inbox|codex)/.test(r.url()))restricted.push(r.url())
+    });
+    await visit('/#settings','#settings-profile');
+    assert.equal(await page.locator('[name=autoSubscribe],[data-act=codex-key],.people').count(),0);
+    await visit('/#releases/22/100001?from=taskbook','.task-detail');
+    assert.equal(await page.locator('.kit-generate,[data-act=book-follow],.book-side,[data-act=qa-review]').count(),0);
+    for(const suffix of ['/','/#taskbook','/#dashboard','/#inbox','/#inbox/9','/#codex=demo']){
+      await visit(suffix,'.ticket');
+      await page.waitForURL(origin+'/#releases');
+      assert.deepEqual(await page.locator('nav a').allTextContents(),['Релизы','Настройки']);
+      assert.equal(await page.locator('.ticket button,[data-act=qa-sync],[data-act=upload],[data-act=qa-plan]').count(),0);
+    }
+    assert.deepEqual(restricted,[]);
+    await check('observer',[320,360,768,1366]);
+    data['board/22'].regression={saved:true};
+    await page.reload();
+    await page.locator('.release-run[data-act=qa-plan]').click();
     await page.locator('.md-case').waitFor();
     assert.equal(await page.locator('[data-md=edit],[data-md=start],[data-md=save]').count(),0);
     assert.equal(await page.locator('[data-md=copy],[data-md=download]').count(),2);
@@ -415,7 +478,8 @@ async function run() {
     await page.locator('.m-untested').click();
     assert.equal(await page.locator('.ticket').count(),1);
     data.me={...data.me,user:owner,releases:[],sources:[22,23],sync:{error:'Нет связи с Planfix'}};
-    await visit('/#releases','.retry');
+    await page.reload();
+    await page.locator('.retry').first().waitFor();
     assert.equal(await page.locator('[data-act=qa-sync]').count(),2);
     await check('retry',[320,360,600,768,1366]);
     data.me=null;

@@ -1,29 +1,43 @@
 'use strict';
 let snapshotTimer;
-function watchSnapshot(nav,rid,seq,errorText){
+function watchSnapshot(nav,rid,seq,errorText,qaSeq=0){
   clearTimeout(snapshotTimer);
-  if(!session.connected||!me)return;
-  const busy=()=>document.hidden||dlg.open||!!$('.menu,.panning,input:focus,select:focus,.sync-progress:not([hidden])');
-  snapshotTimer=setTimeout(async()=>{
+  if(!me)return;
+  async function poll(){
     if(nav!==navigation||!me)return;
     try{
-      if(!busy()){
+      if(!document.hidden){
         const status=await api('quality/'+rid+'/state');
         if(nav!==navigation||!me)return;
-        if(!busy()&&(status.seq!==seq||status.error!==errorText)){
-          const left=$('.lanes')?.scrollLeft||0, y=window.scrollY;
-          const offsets=new Map([...document.querySelectorAll('.lane')].map(l=>[l.dataset.lane,$('.lane-body',l).scrollTop]));
-          await route();
-          if(navigation!==nav+1)return;
-          if($('.lanes'))$('.lanes').scrollLeft=left;
-          for(const lane of document.querySelectorAll('.lane'))$('.lane-body',lane).scrollTop=offsets.get(lane.dataset.lane)||0;
-          window.scrollTo(0,y);
-          return
+        if(status.seq!==seq||status.error!==errorText||(status.qaSeq||0)!==qaSeq){
+          if(dlg.open){
+            // Keep edited Markdown, run selections and other drafts intact until the user closes the dialog.
+            if(dlg.classList.contains('md-dialog')&&!$('[data-snapshot-changed]',dlg)){
+              const note=document.createElement('div');
+              note.className='md-alert';note.dataset.snapshotChanged='';
+              note.setAttribute('role','status');
+              note.textContent='Данные релиза обновились. Скопируйте свои правки перед закрытием. Страница обновится после закрытия окна.';
+              $('.dhead',dlg).after(note)
+            }
+            dlg.addEventListener('close',poll,{once:true});
+            return
+          }
+          if(!document.hidden&&!$('.menu,.panning,input:focus,select:focus,.sync-progress:not([hidden])')){
+            const left=$('.lanes')?.scrollLeft||0,y=window.scrollY;
+            const offsets=new Map([...document.querySelectorAll('.lane')].map(l=>[l.dataset.lane,$('.lane-body',l).scrollTop]));
+            await route();
+            if(navigation!==nav+1)return;
+            if($('.lanes'))$('.lanes').scrollLeft=left;
+            for(const lane of document.querySelectorAll('.lane'))$('.lane-body',lane).scrollTop=offsets.get(lane.dataset.lane)||0;
+            window.scrollTo(0,y);
+            return
+          }
         }
       }
     }catch{ /* Preserve the last useful view until connectivity returns. */ }
-    if(nav===navigation)watchSnapshot(nav,rid,seq,errorText)
-  },30000)
+    if(nav===navigation&&me)snapshotTimer=setTimeout(poll,30000)
+  }
+  snapshotTimer=setTimeout(poll,30000)
 }
 
 function scheduleLabel(r){
@@ -120,7 +134,7 @@ async function qualityPage(nav,[,tab,raw,params]){
     ${release.error?`<p class="error">${esc(release.error)} Показан последний успешный снимок.</p>`:''}
     ${activity?feed:qualitySummary(data,rid)}</section>`);
   $('#release-picker').onchange=e=>location.hash=tab+'/'+e.target.value;
-  watchSnapshot(nav,rid,data.seq,release.error||'');
+  watchSnapshot(nav,rid,data.seq,release.error||'',data.qaSeq);
   if(!activity)return;
   $('#q-period').onchange=$('#q-kind').onchange=()=>{
     location.hash='changes/'+rid+'?'+new URLSearchParams({kind:$('#q-kind').value,period:$('#q-period').value})

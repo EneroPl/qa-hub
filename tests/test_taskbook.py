@@ -55,6 +55,91 @@ class TaskbookTests(unittest.TestCase):
             time.sleep(.02)
         self.fail('Taskbook refresh did not finish')
 
+    def test_viewer_has_no_taskbook_after_role_change(self):
+        from app import live
+        creds=dict(login='member',password='private-test-only')
+        self.user.request('/api/password',dict(password=creds['password']))
+        self.user.request('/api/users',dict(**creds,name='Member',role='tester'))
+        member=Browser(self)
+        member.request('/api/login',creds)
+        uid=member.request('/api/me')['user']['id']
+        member.request(SUB,ON)
+        key=server.uid_key(member.cookie.split('=',1)[1])
+        with storage.database() as db:
+            self.assertIsNotNone(live.session(db,key))
+        self.user.request('/api/users',dict(id=uid,role='viewer'))
+        member.request(BOOK,None,401)
+        member.request('/api/login',creds)
+        with storage.database() as db:
+            self.assertIsNone(live.session(db,key))
+            self.assertIsNone(live.session(db,server.uid_key(member.cookie.split('=',1)[1])))
+        for path in (BOOK,BOOK+'/unread',SYNC,'/api/inbox','/api/inbox/1','/api/board/800/901/test-context'):
+            member.request(path,None,403)
+        for path,body in [(SUB,ON),(SUB,dict(ON,subscribe=False)),(READ,dict(id=1,read=True)),
+                          (SYNC,{}),('/api/profile',dict(autoSubscribe=True)),('/api/codex',dict(action='create')),
+                          ('/api/sync',dict(release=800)),('/api/inbox/1',dict(task='901'))]:
+            member.request(path,body,403)
+        member.request('/api/profile',dict(name='Reader',pinned=800,compact=True))
+        self.task.update(status='Выполненная')
+        self.sync()
+        account=member.request('/api/me')
+        self.assertEqual(account['preferences']['pinned'],800)
+        self.assertEqual(account['unread'],0)
+        self.assertIsNone(account['taskbookSocket'])
+        self.assertIsNone(account['autoFollow'])
+        self.assertNotIn('subscribed',member.request('/api/board/800')['tasks'][0])
+        task=member.request('/api/board/800/901')
+        self.assertNotIn('subscribed',task)
+        self.assertNotIn('requestStamp',task)
+        self.user.request('/api/users',dict(id=uid,role='tester'))
+        member.request('/api/login',creds)
+        self.assertEqual(self.notices(user=member),[])
+        self.assertTrue(member.request('/api/board/800/901')['subscribed'])
+
+    def test_manual_subscription_resumes_with_one_handoff_and_keeps_history(self):
+        from app import live
+        self.task.update(status='Выполненная')
+        self.sync()
+        self.user.request(SUB,ON)
+        first=self.notices()[0]['id']
+        self.sync('Выполненная')
+        self.assertEqual(self.notices(),[])
+        self.assertFalse(self.user.request('/api/board/800/901')['subscribed'])
+        self.assertEqual(self.user.request('/api/me')['unread'],0)
+        self.user.request(READ,dict(id=first,read=True),404)
+        self.user.request(SYNC,{},409)
+        with storage.database() as db:
+            self.assertEqual(live.state(db,1)['keys'],[])
+        self.test.update(status='В ретест')
+        self.task['subtasks'].append(self.test)
+        self.sync('Выполненная')
+        self.sync()
+        self.sync()
+        self.assertEqual(len(self.user.request(BOOK)['tasks']),1)
+        self.assertEqual([n['kind'] for n in self.notices()],['retest','first'])
+        self.assertEqual(self.notices()[1]['id'],first)
+        self.sync('Выполнена')
+        self.sync()
+        self.assertEqual(len(self.notices()),2)
+        self.sync('Выполненная')
+        self.user.request(SUB,dict(ON,subscribe=False))
+        self.sync()
+        self.assertFalse(self.user.request(BOOK)['tasks'])
+
+    def test_archive_and_removed_tasks_do_not_resume(self):
+        self.user.request(SUB,ON)
+        self.sync('Выполненная')
+        self.sync('Архив')
+        self.sync()
+        self.assertFalse(self.user.request(BOOK)['tasks'])
+        self.user.request(SUB,ON)
+        self.sync('Выполненная')
+        self.members.clear()
+        self.sync('Выполненная')
+        self.members['901']=self.task
+        self.sync()
+        self.assertFalse(self.user.request(BOOK)['tasks'])
+
     def test_testing_columns_and_personal_priority(self):
         self.user.request(SUB,ON)
         def stage(status):

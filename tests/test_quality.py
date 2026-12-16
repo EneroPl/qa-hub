@@ -42,6 +42,61 @@ class QualityTests(unittest.TestCase):
     def task_view(self):
         return self.c.request('/api/board/800/901')['tasks'][0]
 
+    def test_qa_changes_advance_only_the_release_qa_revision(self):
+        from test_markdown import BASE
+        self.snapshot()
+        self.tag='v2.11.0'
+        self.snapshot(801)
+        state=lambda rid=800:self.c.request(f'/api/quality/{rid}/state')
+        def verify(n):
+            self.assertEqual(state(),dict(seq=1,error='',qaSeq=n))
+            self.assertEqual(state(801)['qaSeq'],0)
+            self.assertEqual(self.c.request('/api/board/800')['monitor']['qaSeq'],n)
+            self.assertEqual(self.c.request('/api/board/800/901')['monitor']['qaSeq'],n)
+            self.assertEqual(self.report()['qaSeq'],n)
+            self.assertEqual(self.report()['events'],[])
+        verify(0)
+        self.c.request(QA,REPORT,headers=MD)
+        verify(1)
+        self.c.request(QA,REPORT,headers=MD)
+        verify(1)
+        key=self.task_view()['issues'][0]['key']
+        for n,action in enumerate(('dismiss','restore'),2):
+            self.c.request('/api/qa-issue',dict(release=800,task='901',key=key,action=action))
+            verify(n)
+        plan=self.c.request(BASE+'plan.md')
+        headers={**MD,'HTTP_IF_MATCH':self.c.headers['ETag']}
+        self.c.request(BASE+'plan.md',plan,headers=headers)
+        verify(4)
+        with patch('app.regression.generate',side_effect=AssertionError('saved plan rebuilt')):
+            plan=self.c.request(BASE+'plan.md')
+        current={**MD,'HTTP_IF_MATCH':self.c.headers['ETag']}
+        run=plan.replace(b'- [ ]',b'- [x]')
+        self.c.request(BASE+'results.md',run,409,headers)
+        verify(4)
+        self.c.request(BASE+'results.md',run,headers=current)
+        verify(5)
+        self.c.request(BASE+'results.md',run,409,current)
+        verify(5)
+
+    def test_directory_reuse_and_column_index_backfill(self):
+        self.snapshot()
+        old=self.c.request('/api/me')
+        headers={'HTTP_X_QA_DIRECTORY':old['directoryStamp']}
+        self.assertIsNone(self.c.request('/api/me',headers=headers)['releases'])
+        self.task.update(status='Оценка')
+        self.snapshot(801)
+        self.assertEqual(len(self.c.request('/api/me',headers=headers)['releases']),2)
+        before=self.c.request('/api/board/800')
+        self.assertIn('Оценка',before['columns']['tasks'])
+        with storage.database() as db:
+            db.execute('DELETE FROM release_index WHERE rid=801')
+        storage.init()
+        self.assertEqual(self.c.request('/api/board/800'),before)
+        self.task.update(status='Разработка')
+        self.snapshot(801)
+        self.assertNotIn('Оценка',self.c.request('/api/board/800')['columns']['tasks'])
+
     def test_daily_moscow_and_repeated_transitions(self):
         with patch.object(quality.time,'time',return_value=1797440400):
             self.snapshot()

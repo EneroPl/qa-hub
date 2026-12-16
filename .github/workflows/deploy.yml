@@ -24,12 +24,13 @@ jobs:
       - run: |
           python3 -B -m unittest discover -s tests -v
           python3 -m py_compile deploy/rollout.py deploy/pages.py serve.py
-          node --check web/ui.js
-          node --check web/board.js
-          node --check web/quality.js
-          node --check web/taskbook.js
-          node --check web/markdown.js
+          for script in web/*.js tests/*.cjs; do node --check "$script"; done
           sh -n deploy/trigger.sh
+      - name: Test roles and live QA updates in Chrome
+        run: |
+          npm install --prefix "$RUNNER_TEMP/qa-browser" --no-save --no-audit --no-fund --ignore-scripts playwright@1.66.0
+          export NODE_PATH="$RUNNER_TEMP/qa-browser/node_modules"
+          python3 -B tests/browser_smoke.py
 
   deploy:
     if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main' && github.repository == 'EneroPl/qa-hub'

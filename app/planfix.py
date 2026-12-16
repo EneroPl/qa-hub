@@ -525,6 +525,9 @@ def load_descriptions(rid):
         if not db.execute('UPDATE releases SET items=? WHERE id=? AND items=?',
                           (json.dumps(items,ensure_ascii=False),rid,original)).rowcount:
             raise Problem('Данные изменились. Снова откройте план.',409)
+        from . import quality
+        quality.index_columns(db,rid,items)
+        quality.qa_changed(db,rid)
 
 
 def _run(ids, task, descriptions=False,fast=False,automatic=False,lease=None):
@@ -602,7 +605,7 @@ def _begin(ids, task=None, descriptions=False,fast=False,automatic=False):
 
 def _subscriptions(db,uid):
     selected={}
-    for rid,tid in db.execute('''SELECT rid,task FROM subscriptions JOIN users ON uid=users.id
+    for rid,tid in db.execute('''SELECT rid,task FROM active_subscriptions JOIN users ON uid=users.id
                                   WHERE uid=? AND active=1 AND role IN ('admin','tester')
                                   ORDER BY rid,task''',(uid,)):
         selected.setdefault(rid,[]).append(tid)

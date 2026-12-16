@@ -6,7 +6,7 @@ from functools import lru_cache
 from .mdreports import safe
 from . import mdreports, regression, quality
 from .planfix import BUG, task_checks, walk, scheduled
-from .storage import catalog, location, Problem
+from .storage import catalog, Problem
 
 
 def releases(db):
@@ -74,8 +74,7 @@ def review_issue(db,user,args):
         db.execute('INSERT INTO dismissed_issues VALUES(?,?,?,unixepoch())',(report,index,user['id']))
     else:
         db.execute('DELETE FROM dismissed_issues WHERE report=? AND item=?',(report,index))
-        row=db.execute('SELECT tag,items FROM releases WHERE id=?',(rid,)).fetchone()
-        quality.reconcile(db,rid,row['tag'],json.loads(row['items']),tid)
+    quality.published(db,tid,task['report']['release'])
     return dict(ok=True)
 
 
@@ -142,20 +141,26 @@ def planfix_summary(source, detail=False):
     return result
 
 
-def evidence_files(db,refs):
+def evidence_files(paths,refs):
     # quality.links excludes dismissed findings and superseded revisions.
     media={}
     for ref in refs:
-        row=db.execute('SELECT sha FROM reports WHERE id=?',(ref['id'],)).fetchone()
-        if row and location(row['sha']).is_file():
-            for issue in details(location(row['sha']))[0]:
+        path=paths.get(ref['id'])
+        if path and path.is_file():
+            for issue in details(path)[0]:
                 if int(issue['key'])==ref['item']:
                     for file in issue['detail'].get('media',[]):
                         media.setdefault(file['url'],file)
     return list(media.values())
 
 
-def build(db, rid, only=None):
+def document(db,rid):
+    evidence=[]
+    data=build(db,rid,evidence=evidence)
+    return data,evidence
+
+
+def build(db, rid, only=None, *, evidence=None):
     r = db.execute('SELECT * FROM releases WHERE id=?',(rid,)).fetchone()
     if not r:
         raise Problem('Релиз не найден.',404)
@@ -163,11 +168,18 @@ def build(db, rid, only=None):
     if only and only not in members:
         raise Problem('Задачи больше нет в этом релизе.',404)
     task_statuses, bug_statuses = set(), set()
-    if not only:
+    if not only and evidence is None:
         collect_statuses(members, task_statuses, bug_statuses)
-        for row in db.execute('SELECT items FROM releases WHERE id<>?',(rid,)):
-            collect_statuses(json.loads(row['items']), task_statuses, bug_statuses)
-    records = {g['task']:g for g in catalog(db,only)}
+        for row in db.execute('SELECT labels FROM release_index WHERE rid<>? AND labels IS NOT NULL',(rid,)):
+            shared_tasks,shared_bugs=json.loads(row['labels'])
+            task_statuses.update(shared_tasks)
+            bug_statuses.update(shared_bugs)
+        # Direct imports and older deployment slots may not yet have populated the index.
+        for row in db.execute('''SELECT items FROM releases WHERE id<>? AND id NOT IN
+                                (SELECT rid FROM release_index WHERE labels IS NOT NULL)''',(rid,)):
+            collect_statuses(json.loads(row['items']),task_statuses,bug_statuses)
+    paths={}
+    records = {g['task']:g for g in catalog(db,only or members.keys(),paths)}
     links=quality.links(db,rid)
     tasks = []
     for task, source in members.items():
@@ -182,7 +194,7 @@ def build(db, rid, only=None):
             if refs:
                 bug['reports']=refs
                 if only:
-                    bug['media']=evidence_files(db,refs)
+                    bug['media']=evidence_files(paths,refs)
                 if report:
                     linked.update({ref['item']:bug['key'] for ref in refs if ref['id']==report['id']})
         if only:
@@ -192,8 +204,7 @@ def build(db, rid, only=None):
                     node['reports']=refs
         issues, checks, removed = [], [], []
         if report:
-            sha = db.execute('SELECT sha FROM reports WHERE id=?',(report['id'],)).fetchone()[0]
-            path = location(sha)
+            path=paths[report['id']]
             if path.is_file():
                 bugs, checks = details(path)
                 hidden=set(report.get('dismissed',[]))
@@ -222,7 +233,8 @@ def build(db, rid, only=None):
         tasks.append(item)
     result = dict(tasks=tasks,synced=r['synced'],error=r['error'],tag=r['tag'],status=r['status'],id=rid)
     result['automatic']=scheduled(r['status'])
-    monitor=db.execute('SELECT seq,observed,last_auto FROM monitoring WHERE rid=?',(rid,)).fetchone()
+    monitor=db.execute('''SELECT seq,observed,last_auto,coalesce(i.qa,0) AS qaSeq
+                          FROM monitoring m LEFT JOIN release_index i USING(rid) WHERE rid=?''',(rid,)).fetchone()
     if monitor:
         result['monitor']=dict(monitor)
     reused=[source['emptyListsAsOf'] for tid,source in members.items()
@@ -230,6 +242,10 @@ def build(db, rid, only=None):
     if reused:
         result['emptyListsAsOf']=min(reused)
     if not only:
-        result['regression'] = regression.summary(db,result,records)
-        result['columns'] = dict(tasks=sorted(task_statuses),bugs=sorted(bug_statuses))
+        inputs=list(regression.inputs(db,result,records,paths))
+        result['regression']=regression.summary(db,result,inputs)
+        if evidence is None:
+            result['columns']=dict(tasks=sorted(task_statuses),bugs=sorted(bug_statuses))
+        else:
+            evidence.extend(inputs)
     return result

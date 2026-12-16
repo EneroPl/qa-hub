@@ -141,7 +141,7 @@ def card(release,tid,item,since,employee=None,tested=False,started=None):
 
 def membership(db,uid,data,tid):
     """Decorate only the signed-in user's board, never a shared snapshot or QA Kit response."""
-    watched={r[0] for r in db.execute('SELECT task FROM subscriptions WHERE uid=? AND rid=?',(uid,data['id']))}
+    watched={r[0] for r in db.execute('SELECT task FROM active_subscriptions WHERE uid=? AND rid=?',(uid,data['id']))}
     data['subscriptionClosed']=closed(data['status'])
     if tid:
         data['subscribed']=tid in watched
@@ -151,7 +151,7 @@ def membership(db,uid,data,tid):
 
 
 def unread(db,uid):
-    return db.execute('SELECT count(*) FROM chronicle WHERE uid=? AND viewed IS NULL',(uid,)).fetchone()[0]
+    return db.execute('SELECT count(*) FROM active_chronicle WHERE uid=? AND viewed IS NULL',(uid,)).fetchone()[0]
 
 
 def subscribe(db,uid,args):
@@ -200,7 +200,7 @@ def mark(db,uid,args):
     key=args.get('id')
     if type(key) is not int or not 0<key<2**63 or type(args.get('read')) is not bool:
         raise Problem('Выберите уведомление и отметку прочтения.')
-    if not db.execute('UPDATE chronicle SET viewed=? WHERE uid=? AND id=?',
+    if not db.execute('UPDATE chronicle SET viewed=? WHERE uid=? AND id=? AND rid NOT IN (SELECT rid FROM paused_releases)',
                       (int(time.time()) if args['read'] else None,uid,key)).rowcount:
         raise Problem('Уведомление не найдено.',404)
     return dict(unread=unread(db,uid))
@@ -230,17 +230,33 @@ def track_test_starts(db,rid,tid,tag,previous,current):
 def observe(db,release,items,old,now):
     """The release, subscriptions and new notifications change in the same transaction."""
     rid,tag=release['id'],release['tag']
-    if closed(release['status']):
+    if not planfix.scheduled(release['status']):
+        db.execute('DELETE FROM paused_releases WHERE rid=?',(rid,))
         db.execute('DELETE FROM subscriptions WHERE rid=?',(rid,))
         return
-    seen={r[0] for r in db.execute('SELECT task FROM tested_tasks WHERE rid=?',(rid,))}
     for tid in old.keys()-items.keys():
         db.execute('DELETE FROM subscriptions WHERE rid=? AND task=?',(rid,tid))
+    seen={r[0] for r in db.execute('SELECT task FROM tested_tasks WHERE rid=?',(rid,))}
+    pause=db.execute('SELECT signals FROM paused_releases WHERE rid=?',(rid,)).fetchone()
+    if closed(release['status']):
+        # Keep manual choices and their chronicle. Automatic follows are rebuilt from assignments.
+        if not pause:
+            baseline={tid:list(signals(tag,item,tid in seen)[1]) for tid,item in old.items()}
+            db.execute('INSERT INTO paused_releases VALUES(?,?)',(rid,json.dumps(baseline)))
+        db.execute('''DELETE FROM subscriptions WHERE rid=? AND (uid,task) IN
+                      (SELECT uid,task FROM auto_follows WHERE rid=?)''',(rid,rid))
+        return
+    if pause:
+        baseline=json.loads(pause['signals'])
+        db.execute('DELETE FROM paused_releases WHERE rid=?',(rid,))
     for tid,item in items.items():
         tested,before=tid in seen,{}
         if tid in old:
             tested,before=signals(tag,old[tid],tested)
             track_test_starts(db,rid,tid,tag,old[tid],item)
+        if pause:
+            # A handoff first seen while hidden must surface once on reopening.
+            before={tuple(key) for key in baseline.get(tid,())}
         tested,after=signals(tag,item,tested)
         if tested and tid not in seen:
             db.execute('INSERT INTO tested_tasks VALUES(?,?)',(rid,tid))
@@ -248,7 +264,8 @@ def observe(db,release,items,old,now):
             if (kind,child) in before:
                 continue
             db.execute('''INSERT INTO chronicle(uid,rid,task,kind,reason,created)
-                          SELECT uid,rid,task,?,?,? FROM subscriptions WHERE rid=? AND task=?''',
+                          SELECT s.uid,s.rid,s.task,?,?,? FROM subscriptions s JOIN users u ON u.id=s.uid
+                          WHERE s.rid=? AND s.task=? AND u.active=1 AND u.role IN ('tester','admin')''',
                        (kind,reason,now,rid,tid))
     # Existing followers received transitions above. New followers receive active
     # handoffs exactly once here, even when assignment and retest changed together.
@@ -262,17 +279,17 @@ def page(db,uid,query):
     if mode not in ('unread','all') or (cursor and not re.fullmatch('[1-9][0-9]{0,17}',cursor)):
         raise Problem('Неизвестный фильтр хроники.')
     subscribed={(s['rid'],s['task']):s['created'] for s in db.execute(
-        'SELECT * FROM subscriptions WHERE uid=?',(uid,))}
+        'SELECT * FROM active_subscriptions WHERE uid=?',(uid,))}
     automatic={tuple(row) for row in db.execute('SELECT rid,task FROM auto_follows WHERE uid=?',(uid,))}
     linked=db.execute('SELECT employee FROM planfix_accounts WHERE uid=?',(uid,)).fetchone()
-    seen={tuple(r) for r in db.execute('''SELECT t.rid,t.task FROM tested_tasks t JOIN subscriptions s
+    seen={tuple(r) for r in db.execute('''SELECT t.rid,t.task FROM tested_tasks t JOIN active_subscriptions s
                                           ON s.rid=t.rid AND s.task=t.task WHERE s.uid=?''',(uid,))}
     starts={}
     for rid,task,test in db.execute('SELECT rid,task,test FROM test_starts WHERE uid=?',(uid,)):
         starts.setdefault((rid,task),set()).add(test)
     cards={}
     stale=[]
-    for r in db.execute('SELECT * FROM releases WHERE id IN (SELECT rid FROM subscriptions WHERE uid=?)',(uid,)):
+    for r in db.execute('SELECT * FROM releases WHERE id IN (SELECT rid FROM active_subscriptions WHERE uid=?)',(uid,)):
         if closed(r['status']):
             continue
         if r['error']:
@@ -284,7 +301,7 @@ def page(db,uid,query):
             cards[key]=card(r,tid,item,subscribed[key],linked[0] if linked else None,key in seen,
                             starts.get(key,set()) if key in automatic else None)
             cards[key]['automatic']=key in automatic
-    rows=db.execute('''SELECT * FROM chronicle WHERE uid=? AND id<?
+    rows=db.execute('''SELECT * FROM active_chronicle WHERE uid=? AND id<?
                        AND (?='all' OR viewed IS NULL) ORDER BY id DESC LIMIT 51''',
                     (uid,int(cursor) if cursor else 2**63-1,mode)).fetchall()
     events=[dict(id=e['id'],release=e['rid'],task=e['task'],kind=e['kind'].removeprefix('added_'),

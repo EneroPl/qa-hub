@@ -39,6 +39,9 @@ function renderMarkdown(text,running=false){
 
 function regressionPanel(data={}){
   const r=data.result;
+  if(!editable()&&!r&&!data.saved)return `<div class="release-run none">
+    <span class="run-icon">${icon('test')}</span><span><span class="run-title">Регресс</span>
+    <span class="run-description">План пока не сохранён</span></span></div>`;
   const state=!r?'none':r.stale?'old':r.failed||r.blocked?'bad':r.skipped?'partial':'good';
   const label={none:data.saved?'План сохранён':'Нет результатов',old:'План изменился',bad:'Есть проблемы',partial:'Есть пропуски',good:'Без проблем'}[state];
   const details=r?['Пройдено '+r.passed+'/'+r.total,r.failed&&'Ошибок '+r.failed,
@@ -73,7 +76,7 @@ async function regressionDialog(release,results){
     if(!alive())return;
     doc=result;
     source=doc.text;
-    generated=name==='generated'||(!results&&doc.stale);
+    generated=name==='generated'||(role&&!results&&doc.stale);
     changed=generated;
     editing=running=false;
     kind=results?'results':'plan';
@@ -95,8 +98,9 @@ async function regressionDialog(release,results){
     const action=(key,label,symbol,cls='btn')=>`<button type="button" class="${cls}" data-md="${key}">${symbol?icon(symbol):''}${label}</button>`;
     const alert=results?(data.result?.stale?'Результат относится к предыдущему плану. ':'')+
       (data.result?`Прогон №${data.result.rev} · ${when(data.result.created)} · ${data.result.author}`:''):
-      doc.stale?'Данные изменились. Показан новый план по текущему составу релиза. '+(role?'Сохраните его перед прогоном.':'План ждёт сохранения тестировщиком.'):
-      data.missing?'В снимке есть баги без загруженных описаний. Чтобы получить описания, обновите релиз из Planfix.':
+      doc.stale?(role?'Данные изменились. Показан новый план по текущему составу релиза. Сохраните его перед прогоном.':
+        'Сохранённый план относится к предыдущему состоянию релиза.'):
+      role&&data.missing?'В снимке есть баги без загруженных описаний. Чтобы получить описания, обновите релиз из Planfix.':
       generated?'Это новый план. Предыдущая версия останется в истории после сохранения.':'';
     $('#dialog-title').textContent=(results?'Результаты регресса':running?'Прогон':'План регресса')+' · '+release.tag;
     body.innerHTML=`<div class="md-tools">

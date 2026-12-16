@@ -110,6 +110,36 @@ class CatalogTests(unittest.TestCase):
         c.request('/api/logout',{})
         c.request('/api/me',None,401)
 
+    def test_upload_does_not_hold_writer_and_rechecks_session(self):
+        self.protect()
+        actor=self.account('tester','uploader')
+        uid=actor.request('/api/me')['user']['id']
+        owner=self.owner
+        class DuringRead(io.BytesIO):
+            def read(self,n):
+                owner.request('/api/profile',dict(name='Owner'))
+                owner.request('/api/users',dict(id=uid,role='viewer'))
+                return super().read(n)
+        raw=b'GIF89a'+bytes(32)
+        actor.request('/api/reports/media',raw,401,{'CONTENT_TYPE':'image/gif','wsgi.input':DuringRead(raw)})
+        with storage.database() as db:
+            self.assertEqual(db.execute('SELECT count(*) FROM media_uploads').fetchone()[0],0)
+            self.assertEqual(db.execute('SELECT name FROM users WHERE id=1').fetchone()[0],'Owner')
+        self.assertFalse(list(storage.TEMP.glob('*.part')))
+
+    def test_revoked_codex_key_cannot_finish_staged_report(self):
+        self.protect()
+        owner=self.owner
+        key=owner.request('/api/codex',dict(action='create'))['token']
+        class DuringRead(io.BytesIO):
+            def read(self,n):
+                owner.request('/api/codex',dict(action='revoke'))
+                return super().read(n)
+        raw=(Path(__file__).resolve().parents[1]/'examples/task-901.md').read_bytes()
+        Browser(self).request('/api/reports/901.md',raw,401,{'CONTENT_TYPE':'text/markdown',
+            'wsgi.input':DuringRead(raw),'HTTP_X_QA_CODEX':key})
+        self.assertEqual(owner.request('/api/report-history/901'),[])
+
     def test_roles(self):
         self.protect()
         reader=self.account('viewer','reader')

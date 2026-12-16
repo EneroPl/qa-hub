@@ -502,8 +502,38 @@ class MarkdownTests(unittest.TestCase):
                 user.request(BASE+'plan.md',plan,403,h)
                 user.request(BASE+'results.md',plan,403,h)
             else:
+                user.request(BASE+'plan.md',plan,headers=h)
+                plan=user.request(BASE+'plan.md')
+                h['HTTP_IF_MATCH']=user.headers['ETag']
                 user.request(BASE+'results.md',plan.replace(b'- [ ]',b'- [x]'),headers=h)
             self.assertIn(b'- [x]',user.request(BASE+'results.md'))
+
+    def test_viewer_reads_saved_documents_without_generating(self):
+        creds=dict(login='reader',password='test-pass-only')
+        self.c.request('/api/password',dict(password=creds['password']))
+        self.c.request('/api/users',dict(**creds,name='Reader',role='viewer'))
+        reader=Browser(self)
+        reader.request('/api/login',creds)
+        with patch('app.regression.generate',side_effect=AssertionError('Viewer generated a plan')):
+            for path in ('plan.md','plan.json','results.md'):
+                reader.request(BASE+path,None,404)
+            reader.request(BASE+'generated.md',None,403)
+        plan,h=self.get_plan()
+        self.c.request(BASE+'plan.md',plan,headers=h)
+        saved,h=self.get_plan()
+        result=saved.replace(b'- [ ]',b'- [x]')
+        self.c.request(BASE+'results.md',result,headers=h)
+        with patch('app.regression.generate',side_effect=AssertionError('Viewer generated a plan')):
+            self.assertEqual(reader.request(BASE+'plan.md'),saved)
+            tag=reader.headers['ETag']
+            self.assertFalse(reader.request(BASE+'plan.json')['stale'])
+            self.assertEqual(reader.headers['ETag'],tag)
+            self.task['name']='Переименовано'
+            self.update()
+            for path,doc in [('plan.md',saved),('results.md',result)]:
+                self.assertEqual(reader.request(BASE+path),doc)
+                self.assertEqual(reader.headers['X-Plan-Stale'],'1')
+            reader.request(BASE+'plan.json',None,409)
 
     def test_descriptions_and_different_release(self):
         self.c.request(QA,REPORT.replace(b'v2.10.0',b'v2.11.0'),headers=MD)

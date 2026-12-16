@@ -2,6 +2,7 @@
 const $ = (s, root=document)=>root.querySelector(s);
 const app=$('#app'), dlg=$('#dialog');
 const paths={
+  inbox:'M3 14 6 4h12l3 10v6H3zM3 14h5l2 3h4l2-3h5',
   paperclip:'M21 11 11 21a6 6 0 0 1-8.5-8.5L13 2a4 4 0 0 1 5.7 5.7L8.5 18a2 2 0 0 1-2.9-2.9L15 5.7',
   copy:'M8 8h12v13H8zM15 5V3H3v13h2',
   taskbook:'M7 5H5a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2V7a2 2 0 0 0-2-2h-2M8 3h8v4H8zM8 13l3 3 5-6',
@@ -56,8 +57,7 @@ const closeBtn=button('close','Закрыть','close','small-btn');
 const roleSelect=(role)=>`<label class="form">Роль<select name="role">${Object.entries(names).map(([k,v])=>`<option value="${k}" ${role===k?'selected':''}>${v}</option>`).join('')}</select></label>`;
 const pwd=(label,name='password',required=true)=>`<label class="form">${label}<input type="password" name="${name}" autocomplete="${name==='old'?'current':'new'}-password" minlength="10" maxlength="256" ${required?'required':''}></label>`;
 const msg='<div class="error" role="alert"></div>';
-let session, me, reports=[], people=[], invites=[], staged, showTimer;
-const byTask=task=>reports.find(r=>r.task===task);
+let session, me, people=[], invites=[], staged, showTimer;
 function toast(text){
   const el=$('#toast'); el.hidden=false; el.textContent=text;
   clearTimeout(showTimer); showTimer=setTimeout(()=>el.hidden=true,3400);
@@ -106,8 +106,14 @@ function login(){
 }
 function shell(tab,content){
   const suffix=tab==='board'&&board?.id?'/'+board.id:'';
-  const entries=[['taskbook','Дашборд','/#taskbook'],['board','Релизы','/#releases'+suffix],['settings','Настройки','/#settings']];
-  app.innerHTML=`<header class="top"><div class="wrap">${brand}<nav aria-label="Разделы">${entries.map(([key,label,url])=>`<a ${key===tab?'aria-current="page"':''} href="${url}">${icon(key)}${label}</a>`).join('')}</nav>
+  const entries=[];
+  if(editable())entries.push(['taskbook','Дашборд','/#taskbook']);
+  entries.push(['board','Релизы','/#releases'+suffix]);
+  if(editable())entries.push(['inbox','На разборе','/#inbox']);
+  entries.push(['settings','Настройки','/#settings']);
+  const pending=Number(session.inboxCount)||0;
+  const inboxBadge=pending?`<span class="inbox-badge" aria-label="Отчётов на разборе · ${pending}">${pending>99?'99+':pending}</span>`:'';
+  app.innerHTML=`<header class="top"><div class="wrap">${brand}<nav aria-label="Разделы">${entries.map(([key,label,url])=>`<a ${key===tab?'aria-current="page"':''} href="${url}">${icon(key)}${label}${key==='inbox'?inboxBadge:''}</a>`).join('')}</nav>
   <button class="user" data-act="profile" aria-label="Профиль · ${esc(me.name)}" aria-expanded="false">${avatar(me.name)}<span class="label">${esc(me.name)}</span>${icon('down')}</button>
   </div></header><main class="wrap">${content}</main>`
   taskbookBadge(session.unread||0);
@@ -128,9 +134,11 @@ function historyPanel(r){
      <div class="row"><button data-act="copy" data-url="${link(v)}" class="small-btn" aria-label="Скопировать ссылку" title="Копировать ссылку">${icon('link')}</button>
      <a class="small-btn" href="/file/${v.id}/download" aria-label="Скачать v${v.version}" title="Скачать исходный файл">${icon('download')}</a></div></div>`).join('')}</div>`,true)
 }
-async function viewer(){
+async function viewer(nav){
   const [, ,task,v,rev]=location.pathname.split('/');
-  const group=byTask(task);
+  const history=await api('report-history/'+task);
+  if(nav!==navigation)return;
+  const group={...history[0],history};
   const r=group?.history.find(x=>(!v||v==='v'+x.version)&&(!rev||rev==='r'+x.rev));
   if(!r){app.innerHTML=`<div class="empty"><h2>Отчёт не найден</h2><a href="/#releases">К релизам</a></div>`;return}
   const release=session.releases?.find(row=>row.tag===r.release);
@@ -138,11 +146,12 @@ async function viewer(){
   document.title='№'+task+' · v'+r.version+' · Yourgood QA';
   app.innerHTML=`<div class="viewer"><div class="trail"><a class="btn" href="${back}" aria-label="К релизу">${icon('back')}<span>${release?'К задаче':'К релизам'}</span></a>
     <button class="version" data-act="history" data-task="${task}">${icon('history')}№${task} · v${r.version}${r.rev>1?' / '+r.rev:''}</button>
-    <span class="current">${esc(group.title)}</span>
+    <span class="current">${esc(r.title)}</span>
     <button data-act="copy" data-url="${link(r)}" class="btn" aria-label="Скопировать ссылку">${icon('link')}<span>Ссылка</span></button>
     <a href="/api${link(r)}.md" download="${task}-v${r.version}.md" class="btn" aria-label="Скачать отчёт">${icon('download')}<span>Скачать</span></a></div>
     <div class="reading-area"><article class="md-preview">Загрузка…</article></div>
     </div>`;
+  $('[data-act=history]').onclick=()=>historyPanel(group);
   const article=$('.md-preview');
   if(r.format==='md'){
     const view=await api('report-view/'+r.id);
@@ -216,8 +225,6 @@ function settings(){
       ${!session.setup&&editable()?`<div class="between"><div><h3>QA Kit</h3>
         <span class="muted">${session.codexDevices?.length?'Устройств · '+session.codexDevices.length:session.codexCreated?'Ключ активен':'Нет подключений'}</span></div>
         ${button('codex-key','Управление',null,'text-btn')}</div>`:''}
-      ${editable()?`<div class="between"><h3>Входящие отчёты</h3>
-        <a class="text-btn" href="/#inbox">На разборе · ${session.inboxCount||0}</a></div>`:''}
     </div>
     ${planfixSettings()}
   </section>`;
@@ -283,7 +290,7 @@ function person(p){
   modal(p?'Изменить пользователя':'Пригласить коллегу',`<form id="person" class="stack">
   ${p?`<b>${esc(p.name)} · @${esc(p.login)}</b><input type="hidden" name="uid" value="${p.id}">`:
   '<label class="form">Имя<input name="name" maxlength="60" required></label><label class="form">Логин<input name="login" autocomplete="off" maxlength="40" required></label>'}
-  ${roleSelect(p?p.role:'viewer')}<p class="muted">Наблюдатель читает отчёты. Тестировщик может публиковать проверки. Администратор управляет доступом и правит любые отчёты.</p>
+  ${roleSelect(p?p.role:'viewer')}<p class="muted">Наблюдатель видит релизы, задачи, отчёты и сохранённые регрессы. Тестировщик может подписываться на задачи, работать с дашбордом и публиковать результаты. Администратор управляет доступом и правит любые отчёты.</p>
   ${p?pwd('Новый пароль, если требуется','password',false):'<p class="info">Одноразовая ссылка действует 24 часа. Получатель задаст пароль самостоятельно.'+(session.external?'':' Сейчас ссылка работает только на этом ПК.')+'</p>'}
   ${msg}<div class="actions">${button('close','Отмена')}<button class="btn primary">${p?'Сохранить':'Создать ссылку'}</button></div></form>`)
 }
@@ -315,13 +322,14 @@ async function inboxPage(nav,id){
   if(!id){
     const list=data.map(i=>`<a href="/#inbox/${i.id}" class="box between inbox-link">
       <span><b>${esc(i.title)}</b><small>${esc([i.author,when(i.created),i.task&&'№'+i.task,i.tag].filter(Boolean).join(' · '))}</small></span>${icon('next')}</a>`).join('');
-    shell('',title('На разборе',data.length)+`<section class="stack inbox-list">${list||'<div class="box empty"><h2>Все отчёты разобраны</h2><p>Новые отчёты с неоднозначной привязкой появятся здесь.</p></div>'}</section>`);
+    session.inboxCount=data.length;
+    shell('inbox',title('На разборе',data.length)+`<section class="stack inbox-list">${list||'<div class="box empty"><h2>Все отчёты разобраны</h2><p>Новые отчёты с неоднозначной привязкой появятся здесь.</p></div>'}</section>`);
     return
   }
   if(data.status==='published'){location.replace(data.url);return}
   const releases=[...new Map(data.choices.map(c=>[c.rid,c])).values()];
   const options=releases.map(c=>`<option value="${c.rid}">${esc(c.tag)} · №${c.rid}</option>`).join('');
-  shell('',`<a href="/#inbox" class="go-back">${icon('back')} На разборе</a>
+  shell('inbox',`<a href="/#inbox" class="go-back">${icon('back')} На разборе</a>
     <div class="columns inbox-detail">
       <aside class="box stack"><h2>Привязать отчёт</h2>
         <p class="muted">${esc([data.task&&'№'+data.task,data.tag,...data.keywords].filter(Boolean).join(' · ')||'Проверьте название и содержание отчёта.')}</p>
@@ -365,7 +373,7 @@ async function inboxPage(nav,id){
 }
 function openMenu(b){
   const menu=document.createElement('div');menu.className='menu';
-  menu.innerHTML=`${editable()?`<a href="/#inbox">${icon('reports')}На разборе · ${session.inboxCount||0}</a>`:''}<a href="/#settings">${icon('settings')}Настройки</a>${button('password',session.setup?'Задать пароль':'Сменить пароль','user','')}${!session.setup?button('logout','Выйти','logout',''):''}`;
+  menu.innerHTML=`<a href="/#settings">${icon('settings')}Настройки</a>${!session.setup?button('logout','Выйти','logout',''):''}`;
   document.body.append(menu);
   b.setAttribute('aria-expanded','true');
   const rect=b.getBoundingClientRect();
@@ -385,7 +393,6 @@ async function act(b){
     return downloadArchive(b,b.dataset.prefix,files,toast)
   }
   if(type==='employee')return employeeDialog(people.find(p=>p.id===Number(b.dataset.uid)));
-  if(type==='history')historyPanel(byTask(b.dataset.task));
   if(type==='upload')showUpload();
   if(type==='codex-key')codexDialog();
   if(type==='codex-disconnect'){
@@ -460,7 +467,7 @@ document.addEventListener('submit',async e=>{
   try{
     if(f.id==='login')await api('login',values);
     if(f.id==='prefs')await api('profile',{name:values.name,pinned:Number(values.pinned)||null,compact:!!values.compact,
-      ...(session.autoFollow?.employee?{employee:session.autoFollow.employee,autoSubscribe:!!values.autoSubscribe}:{})});
+      ...(editable()&&session.autoFollow?.employee?{employee:session.autoFollow.employee,autoSubscribe:!!values.autoSubscribe}:{})});
     if(f.id==='employee-link'){
       const employee=values.employee==='custom'?'user:'+values.number.trim().replace(/^user:/,''):values.employee||null;
       await api('planfix/accounts',{id:Number(f.dataset.uid),previous:f.dataset.previous||null,employee})
@@ -496,20 +503,29 @@ async function route(){
   dismissMenu();dlg.close();
   try{
     if(location.hash.startsWith('#join=')){stopLive();return join()}
-    const account=await api('me');
+    const previous=session;
+    const account=await api('me',undefined,previous?.directoryStamp?{'X-QA-Directory':previous.directoryStamp}:{});
     if(nav!==navigation)return;
+    if(account.releases===null&&account.directoryStamp===previous?.directoryStamp)account.releases=previous.releases;
     session=account;me=session.user;
     startLive();
     if(location.pathname==='/'){
-      if(!location.hash||location.hash==='#taskbook'||location.hash==='#dashboard')return await taskbookPage(nav);
+      const home=!location.hash||['#taskbook','#dashboard'].includes(location.hash);
+      if(!editable()&&(home||/^#(?:inbox|codex=|taskbook|dashboard)/.test(location.hash))){
+        history.replaceState(null,'','/#releases');
+        return await releasePage(nav)
+      }
+      if(home)return await taskbookPage(nav);
       const qualityRoute=location.hash.match(/^#(quality|changes)\/([1-9]\d{0,9})(?:\?([^#]*))?$/);
       if(qualityRoute)return await qualityPage(nav,qualityRoute);
       const inbox=location.hash.match(/^#inbox(?:\/([1-9]\d{0,15}))?$/);
       if(inbox)return await inboxPage(nav,inbox[1]);
       if(location.hash.startsWith('#codex='))return pairPage(nav);
       if(location.hash==='#settings'){
-        people=me.role==='admin'?await api('users'):[];
-        invites=me.role==='admin'?await api('invitations'):[];
+        const [members,pending]=me.role==='admin'?await Promise.all([api('users'),api('invitations')]):[[],[]];
+        if(nav!==navigation||!me)return;
+        people=members;
+        invites=pending;
         document.title='Настройки · Yourgood QA';settings();watchRefresh(session.sync);return
       }
       const legacy=location.hash.match(/^#checks(?:\/(all|\d+)(?:\/(\d+))?)?$/);
@@ -521,8 +537,7 @@ async function route(){
       }
       await releasePage(nav)
     }else{
-      const result=await api('reports');if(nav!==navigation)return;
-      reports=result;await viewer()
+      await viewer(nav)
     }
   }catch(e){
     if(nav===navigation&&!$('#login'))app.innerHTML=`<div class="empty"><h2>Не удалось открыть страницу</h2><p>${esc(e.message)}</p><a href="/">На главную</a></div>`

@@ -42,7 +42,7 @@ def record(db,uid,ref):
                   ON CONFLICT(ref,uid) DO UPDATE SET created=excluded.created''',(ref,uid,int(time.time())))
 
 
-def upload(db,uid,env):
+def upload(db,uid,env,lock):
     size=int(env.get('CONTENT_LENGTH') or 0)
     mime=env.get('CONTENT_TYPE','').split(';')[0].strip().lower()
     if not 0<size<=LIMIT:
@@ -64,6 +64,7 @@ def upload(db,uid,env):
                 out.write(block)
                 left-=len(block)
         ref=digest.hexdigest()+'.'+FORMATS[mime]
+        lock()
         if not path(ref).exists():
             os.replace(tmp,path(ref))
         record(db,uid,ref)

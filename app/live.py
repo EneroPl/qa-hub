@@ -12,7 +12,7 @@ from . import server, storage, taskbook
 
 def session(db,key):
     return db.execute('''SELECT uid,expires FROM sessions JOIN users ON users.id=uid
-                         WHERE key=? AND active=1 AND expires>?''',(key,time.time())).fetchone()
+                         WHERE key=? AND active=1 AND role IN ('tester','admin') AND expires>?''',(key,time.time())).fetchone()
 
 
 def state(db,uid):
@@ -20,7 +20,7 @@ def state(db,uid):
     # requests task details only after its own membership or snapshot changed.
     keys=[]
     versions={}
-    for rid,tid,seq,error in db.execute('''SELECT s.rid,s.task,m.seq,r.error FROM subscriptions s
+    for rid,tid,seq,error in db.execute('''SELECT s.rid,s.task,m.seq,r.error FROM active_subscriptions s
               JOIN releases r ON r.id=s.rid LEFT JOIN monitoring m ON m.rid=s.rid
               WHERE s.uid=? ORDER BY s.rid,s.task''',(uid,)):
         keys.append(f'{rid}/{tid}')

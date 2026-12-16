@@ -38,7 +38,7 @@ main.wrap:has(>.dashboard){padding-top:18px;--release-header-space:238px}
 .metric svg{width:16px}
 .metric b,.ring b{font-weight:650;letter-spacing:-.5px;font-size:23px;font-variant-numeric:tabular-nums}
 .metric[aria-pressed=true]{background:var(--soft);color:var(--blue);box-shadow:0 0 0 1px #bccfff inset}
-.goal:hover,.metric:hover,.release-run:hover{background:#f5f8fc}
+.goal:hover,.metric:hover,button.release-run:hover{background:#f5f8fc}
 .goal{gap:12px}
 .ring{display:grid;place-items:center;flex:none}
 .ring>*{grid-area:1/1}

@@ -13,7 +13,7 @@ from http import HTTPStatus
 from urllib.parse import parse_qs, urlsplit, unquote
 from wsgiref.util import FileWrapper
 
-from .storage import (ROOT, TEMP, ROLES, database, public_user, matches, password, plan,
+from .storage import (ROOT, TEMP, ROLES, TEST_ROLES, database, public_user, matches, password, plan,
                       latest, publish, cleanup, catalog, location, Problem)
 from .mdreports import TASK
 from . import attachments, media, kitmaterials, kitresume
@@ -29,7 +29,7 @@ LINK_BASE = os.getenv('QA_LINK_BASE', '').rstrip('/') if EXTERNAL else ''
 REVISION = os.getenv('QA_REVISION', 'local')
 AUTH_COOKIE = '__Host-ygqa' if EXTERNAL else 'ygqa'
 LIVE_PORT = 18180 if EXTERNAL else (PORT+10000 if PORT<55536 else PORT-10000)
-PUBLIC = {'/attachments.js', '/ui.js', '/ui.css', '/brand.svg', '/board.js','/board.css','/markdown.js','/markdown.css',
+PUBLIC = {'/task.js', '/testrequest.js', '/attachments.js', '/ui.js', '/ui.css', '/brand.svg', '/board.js','/board.css','/markdown.js','/markdown.css',
           '/quality.js','/quality.css','/taskbook.js','/taskbook.css'}
 MARKDOWN = 'text/markdown; charset=utf-8'
 PLAIN = 'text/plain; charset=utf-8'
@@ -115,7 +115,7 @@ def pair_device(db,user,args):
 
 
 def codex_key(db,user,args):
-    check_role(user,'tester','admin')
+    check_role(user,*TEST_ROLES)
     if not user['secret']:
         raise Problem('Сначала задайте пароль учётной записи.',403)
     if args.get('action') in ('inspect','approve','decline','disconnect'):
@@ -271,8 +271,8 @@ def redeem(db, args):
     return {'id':uid}
 
 
-def preview(db, user, env):
-    check_role(user, 'tester', 'admin')
+def preview(db, user, env, lock):
+    check_role(user,*TEST_ROLES)
     length = int(env.get('CONTENT_LENGTH') or 0)
     if not 1 <= length <= md.LIMIT:
         raise Problem('Поддерживаются Markdown-файлы до 2 МиБ.', 413)
@@ -292,6 +292,7 @@ def preview(db, user, env):
                 f.write(block)
                 length -= len(block)
         info = md.extract(temp.read_bytes())
+        lock()
         cleanup(db)
         action, prev = plan(db, info, user)
         if action == 'duplicate':
@@ -310,7 +311,7 @@ def preview(db, user, env):
 
 
 def finish(db, user, args, cancel=False):
-    check_role(user, 'tester', 'admin')
+    check_role(user,*TEST_ROLES)
     token = args.get('token')
     if not isinstance(token, str) or not re.fullmatch('[a-f0-9]{48}', token):
         raise Problem('Неизвестная загрузка.')
@@ -339,8 +340,10 @@ def report_etag(db,row):
     return f'"report-{row["id"]}{suffix}"'
 
 
-def new_report(db,user,task,raw,confirmed,match=None,create=None):
+def new_report(db,user,task,raw,confirmed,match=None,create=None,*,lock=None):
     info=md.extract(raw,task)
+    if lock:
+        lock()
     if not db.in_transaction:
         db.execute('BEGIN IMMEDIATE')
     current=latest(db,task)
@@ -444,15 +447,17 @@ class Request:
 
     def document(self,db,user,match):
         rid,kind=int(match[1]),match[2]
+        if self.post or kind=='generated':
+            check_role(user,*TEST_ROLES)
         if self.post:
-            check_role(user,'tester','admin')
             raw=self.read_md()
+            self.lock_upload(db,user)
         else:
             db.execute('BEGIN')
-        data=board.build(db,rid)
+        data,evidence=board.document(db,rid)
         if self.post:
-            return self.respond(regression.access(db,data,kind,raw,user,self.env.get('HTTP_IF_MATCH')))
-        text,etag,stale=regression.access(db,data,kind)
+            return self.respond(regression.access(db,data,kind,raw,user,self.env.get('HTTP_IF_MATCH'),evidence=evidence))
+        text,etag,stale=regression.access(db,data,kind,user=user,evidence=evidence)
         self.headers.extend([('ETag',etag),('X-Plan-Stale',str(int(stale)))])
         return self.send_md(text)
 
@@ -484,6 +489,75 @@ class Request:
         self.headers.append(('Set-Cookie',f'{AUTH_COOKIE}={key}; Path=/; HttpOnly; SameSite=Lax; Max-Age={ttl}'
                              + ('; Secure' if EXTERNAL else '')))
 
+    def session_user(self,db):
+        env=self.env
+        user = db.execute('''SELECT u.* FROM sessions s JOIN users u ON u.id=s.uid
+                              WHERE s.key=? AND s.expires>? AND u.active=1''',
+                          (self.key,time.time())).fetchone()
+        local_setup = (not EXTERNAL and env.get('REMOTE_ADDR') == '127.0.0.1' and
+                       not any(env.get(h) for h in ('HTTP_FORWARDED','HTTP_X_FORWARDED_FOR','HTTP_X_REAL_IP'))
+                       and not db.execute('SELECT secret FROM users WHERE id=1').fetchone()[0])
+        if not user and local_setup:
+            user = db.execute('SELECT * FROM users WHERE id=1').fetchone()
+        if not user:
+            raise Problem('Войдите в сервис.', 401)
+        return user,local_setup
+
+    def staged_write(self):
+        return self.path=='/api/preview' or self.path.startswith(('/api/releases/','/api/reports/'))
+
+    def lock_upload(self,db,user):
+        """Check the original credential again after reading a potentially large body."""
+        db.execute('BEGIN IMMEDIATE')
+        token=self.env.get('HTTP_X_QA_CODEX')
+        current=codex_user(db,token) if token is not None else self.session_user(db)[0]
+        if current['id']!=user['id'] or current['role']!=user['role']:
+            raise Problem('Права пользователя изменились. Повторите загрузку.',403)
+        check_role(current,*TEST_ROLES)
+
+    def account(self,db,user,local_setup):
+        env=self.env
+        can_test=user['role'] in TEST_ROLES
+        db.execute('BEGIN')
+        stamp=db.execute('SELECT stamp FROM directory_stamp').fetchone()[0]
+        directory=None if env.get('HTTP_X_QA_DIRECTORY')==stamp else board.releases(db)
+        socket_url='/api/taskbook/ws' if EXTERNAL else f'ws://127.0.0.1:{LIVE_PORT}/api/taskbook/ws'
+        key=db.execute('SELECT created FROM codex_keys WHERE uid=?',(user['id'],)).fetchone()
+        devices=[dict(d) for d in db.execute(
+            'SELECT id,code,created FROM codex_devices WHERE uid=? ORDER BY id DESC',(user['id'],))]
+        return self.respond(dict(user=public_user(user),canTest=can_test,setup=local_setup,external=bool(EXTERNAL),
+                                 codexDevices=devices,releaseIntervalMinutes=planfix.INTERVAL//60,
+                                 inboxCount=inbox.pending(db,user,count=True),
+                                 unread=taskbook.unread(db,user['id']) if can_test else 0,
+                                 autoFollow=follows.profile(db,user['id']) if can_test else None,
+                                 taskbookSocket=socket_url if can_test else None,
+                                 codexCreated=key[0] if key else None,
+                                 planfix=PLANFIX,linkBase=LINK_BASE,connected=planfix.enabled(),
+                                 preferences=board.preferences(db,user['id']),releases=directory,directoryStamp=stamp,
+                                 sync=planfix.progress(),
+                                 sources=planfix.configured() if user['role']=='admin' else []))
+
+    def dashboard(self,db,user):
+        check_role(user,*TEST_ROLES)
+        path,env=self.path,self.env
+        if self.post:
+            args=self.body()
+            if path == '/api/taskbook/sync':
+                return self.respond(planfix.request_book(db,user),202)
+            if path == '/api/taskbook/subscription':
+                return self.respond(taskbook.subscribe(db,user['id'],args))
+            if path == '/api/taskbook/read':
+                return self.respond(taskbook.mark(db,user['id'],args))
+        else:
+            if path == '/api/taskbook/sync':
+                return self.respond(planfix.book_progress(user['id']))
+            if path == '/api/taskbook/unread':
+                return self.respond(dict(unread=taskbook.unread(db,user['id'])))
+            if path == '/api/taskbook':
+                db.execute('BEGIN')
+                return self.respond(taskbook.page(db,user['id'],parse_qs(env.get('QUERY_STRING',''))))
+        raise Problem('Страница не найдена.',404)
+
     def route(self):
         env, path = self.env, self.path
         host = env.get('HTTP_HOST','').lower()
@@ -497,7 +571,7 @@ class Request:
             if env.get('HTTP_ORIGIN') not in (None,origin):
                 raise Problem('Отклонён запрос с другого сайта.',403)
             with database() as db:
-                if self.post:
+                if self.post and not self.staged_write():
                     db.execute('BEGIN IMMEDIATE')
                 user=codex_user(db,token)
                 retest=kitresume.ROUTE.fullmatch(path)
@@ -539,18 +613,12 @@ class Request:
                 return self.respond({'ok':True})
             # Serialize authenticated writes with account deletion. The session
             # and role must still be valid when the write lock is acquired.
-            if self.post:
+            if self.post and not self.staged_write():
                 db.execute('BEGIN IMMEDIATE')
-            user = db.execute('''SELECT u.* FROM sessions s JOIN users u ON u.id=s.uid
-                                  WHERE s.key=? AND s.expires>? AND u.active=1''',
-                              (self.key,time.time())).fetchone()
-            local_setup = (not EXTERNAL and env.get('REMOTE_ADDR') == '127.0.0.1' and
-                           not any(env.get(h) for h in ('HTTP_FORWARDED','HTTP_X_FORWARDED_FOR','HTTP_X_REAL_IP'))
-                           and not db.execute('SELECT secret FROM users WHERE id=1').fetchone()[0])
-            if not user and local_setup:
-                user = db.execute('SELECT * FROM users WHERE id=1').fetchone()
-            if not user:
-                raise Problem('Войдите в сервис.', 401)
+            user,local_setup=self.session_user(db)
+            can_test=user['role'] in TEST_ROLES
+            if path=='/api/taskbook' or path.startswith('/api/taskbook/'):
+                return self.dashboard(db,user)
             if path=='/api/inbox' and not self.post:
                 inbox.check_actor(user)
                 return self.respond(inbox.pending(db,user))
@@ -566,7 +634,7 @@ class Request:
                 return media.serve_file(self,*attachments.resolve(db,user,path))
             bug = attachments.BUG.fullmatch(path)
             if bug and not self.post:
-                check_role(user,'tester','admin')
+                check_role(user,*TEST_ROLES)
                 if env.get('HTTP_X_QA')!='1':
                     raise Problem('Откройте вложения из задачи в QA Hub.',403)
                 if env.get('QUERY_STRING')=='check=1':
@@ -583,25 +651,19 @@ class Request:
                 return self.respond(md.presentation(md.render(location(row['sha']),storage.dismissed(db,row['id']))))
             if self.post:
                 if path == '/api/preview':
-                    return self.respond(preview(db,user,env))
+                    return self.respond(preview(db,user,env,lambda:self.lock_upload(db,user)))
                 args = self.body()
                 request=kitresume.REGISTER.fullmatch(path)
                 if request:
-                    check_role(user,'tester','admin')
+                    check_role(user,*TEST_ROLES)
                     return self.respond(kitresume.register(db,user['id'],int(request[1]),request[2],args))
-                if path == '/api/taskbook/sync':
-                    return self.respond(planfix.request_book(db,user),202)
-                if path == '/api/taskbook/subscription':
-                    return self.respond(taskbook.subscribe(db,user['id'],args))
-                if path == '/api/taskbook/read':
-                    return self.respond(taskbook.mark(db,user['id'],args))
                 if path == '/api/codex':
                     return self.respond(codex_key(db,user,args))
                 if path == '/api/qa-issue':
                     return self.respond(board.review_issue(db,user,args))
                 if path == '/api/profile':
                     if 'autoSubscribe' in args:
-                        check_role(user,'tester','admin')
+                        check_role(user,*TEST_ROLES)
                         follows.preference(db,user['id'],args)
                     return self.respond(board.profile(db,user['id'],args))
                 if path == '/api/planfix/accounts':
@@ -629,36 +691,16 @@ class Request:
                 if path == '/api/invitations':
                     return self.respond(invitations(db,user,args,origin))
             else:
-                if path == '/api/taskbook/sync':
-                    return self.respond(planfix.book_progress(user['id']))
-                if path == '/api/taskbook/unread':
-                    return self.respond(dict(unread=taskbook.unread(db,user['id'])))
-                if path == '/api/taskbook':
-                    db.execute('BEGIN')
-                    return self.respond(taskbook.page(db,user['id'],parse_qs(env.get('QUERY_STRING',''))))
                 if path == '/api/me':
-                    key=db.execute('SELECT created FROM codex_keys WHERE uid=?',(user['id'],)).fetchone()
-                    devices=[dict(d) for d in db.execute(
-                        'SELECT id,code,created FROM codex_devices WHERE uid=? ORDER BY id DESC',(user['id'],))]
-                    return self.respond(dict(user=public_user(user),setup=local_setup,external=bool(EXTERNAL),
-                                             codexDevices=devices,releaseIntervalMinutes=planfix.INTERVAL//60,
-                                             inboxCount=inbox.pending(db,user,count=True),
-                                             unread=taskbook.unread(db,user['id']),
-                                             autoFollow=follows.profile(db,user['id']),
-                                             taskbookSocket='/api/taskbook/ws' if EXTERNAL else
-                                                 f'ws://127.0.0.1:{LIVE_PORT}/api/taskbook/ws',
-                                             codexCreated=key[0] if key else None,
-                                             planfix=PLANFIX,linkBase=LINK_BASE,connected=planfix.enabled(),
-                                             preferences=board.preferences(db,user['id']),releases=board.releases(db),
-                                             sync=planfix.progress(),
-                                             sources=planfix.configured() if user['role']=='admin' else []))
+                    return self.account(db,user,local_setup)
                 if path == '/api/sync':
                     started=parse_qs(env.get('QUERY_STRING','')).get('started',[None])[0]
                     return self.respond(planfix.progress(started))
                 m=re.fullmatch(r'/api/quality/([1-9][0-9]{0,9})/state',path)
                 if m:
-                    state=db.execute('''SELECT seq,error FROM releases JOIN monitoring ON rid=id
-                                        WHERE rid=?''',(int(m[1]),)).fetchone()
+                    state=db.execute('''SELECT seq,error,coalesce(i.qa,0) AS qaSeq
+                                        FROM releases r JOIN monitoring m ON m.rid=r.id
+                                        LEFT JOIN release_index i ON i.rid=r.id WHERE r.id=?''',(int(m[1]),)).fetchone()
                     if not state:
                         raise Problem('Нет данных релиза.',404)
                     return self.respond(dict(state))
@@ -671,16 +713,20 @@ class Request:
                 if context:
                     if env.get('HTTP_X_QA')!='1':
                         raise Problem('Откройте запрос на тест из задачи в QA Hub.',403)
-                    check_role(user,'tester','admin')
+                    check_role(user,*TEST_ROLES)
                     return self.respond(taskcontext.load(db,int(context[1]),context[2],user['id']))
                 m = re.fullmatch(r'/api/board/([1-9][0-9]{0,9})(?:/([1-9][0-9]{0,9}))?',path)
                 if m:
                     db.execute('BEGIN')
                     data=board.build(db,int(m[1]),m[2])
-                    taskbook.membership(db,user['id'],data,m[2])
-                    if m[2] and user['role'] in ('tester','admin'):
+                    if can_test:
+                        taskbook.membership(db,user['id'],data,m[2])
+                    if m[2] and can_test:
                         data['requestStamp']=kitresume.stamp(data)
                     return self.respond(data)
+                history=re.fullmatch(rf'/api/report-history/({TASK})',path)
+                if history:
+                    return self.respond(list(storage.history(db,history[1])))
                 if path == '/api/reports':
                     return self.respond(catalog(db))
                 if path == '/api/users':
@@ -712,14 +758,15 @@ class Request:
         # Besides personal retests and materials, a Codex key grants only these document routes.
         path,env=self.path,self.env
         if path=='/api/reports/media' and self.post:
-            check_role(user,'tester','admin')
-            return self.respond(media.upload(db,user['id'],env))
+            check_role(user,*TEST_ROLES)
+            return self.respond(media.upload(db,user['id'],env,lambda:self.lock_upload(db,user)))
         if path=='/api/reports/inbox' and self.post:
-            check_role(user,'tester','admin')
+            check_role(user,*TEST_ROLES)
             if env.get('CONTENT_TYPE','').split(';')[0].strip().lower()!='application/json':
                 raise Problem('Используйте application/json.',415)
-            return self.respond(inbox.submit(db,user,env.get('HTTP_IDEMPOTENCY_KEY',''),self.body(md.LIMIT),
-                                             PLANFIX,new_report))
+            args=self.body(md.LIMIT)
+            self.lock_upload(db,user)
+            return self.respond(inbox.submit(db,user,env.get('HTTP_IDEMPOTENCY_KEY',''),args,PLANFIX,new_report))
         receipt=re.fullmatch(rf'/api/reports/inbox/({inbox.TOKEN})',path)
         if not self.post and receipt:
             return self.respond(inbox.status(db,user,receipt[1]))
@@ -733,7 +780,7 @@ class Request:
             scope=re.fullmatch(r'/api/releases/([1-9][0-9]{0,9})/scope',path)
             if scope:
                 db.execute('BEGIN')
-                return self.respond(regression.scope(db,board.build(db,int(scope[1]))))
+                return self.respond(regression.scope(db,*board.document(db,int(scope[1]))))
         doc=re.fullmatch(r'/api/releases/([1-9][0-9]{0,9})/regression/(plan|generated|results)\.md',path)
         if doc:
             return self.document(db,user,doc)
@@ -744,11 +791,12 @@ class Request:
             raise Problem('Страница не найдена.',404)
         task,version,rev=report.groups()
         if self.post:
-            check_role(user,'tester','admin')
+            check_role(user,*TEST_ROLES)
             if version:
                 raise Problem('Версии доступны только для чтения.',405)
             result=new_report(db,user,task,self.read_md(),env.get('HTTP_X_QA_RETEST')=='1',
-                              env.get('HTTP_IF_MATCH'),env.get('HTTP_IF_NONE_MATCH'))
+                              env.get('HTTP_IF_MATCH'),env.get('HTTP_IF_NONE_MATCH'),
+                              lock=lambda:self.lock_upload(db,user))
             return self.report_response(db,task,result)
         db.execute('BEGIN')
         row=db.execute('SELECT * FROM reports WHERE task=? AND version=? AND rev=?',
@@ -773,10 +821,11 @@ class Request:
             raise Problem('Некорректные параметры документа.')
         selector=query.get(param,[None])[0]
         if self.post:
-            check_role(user,'tester','admin')
+            check_role(user,*TEST_ROLES)
             if self.env.get('CONTENT_TYPE','').split(';')[0].strip().lower()!='application/json':
                 raise Problem('Используйте application/json.',415)
             args=self.body(md.LIMIT)
+            self.lock_upload(db,user)
             match=self.env.get('HTTP_IF_MATCH')
             if not match:
                 raise Problem('Получите актуальный ETag перед публикацией.',409)
@@ -793,13 +842,15 @@ class Request:
                 return self.report_response(db,task,new_report(db,user,task,raw,False,match))
             self.headers.append(('ETag',etag))
             return self.respond(compact.brief(ref,path,tag,selector))
-        data=board.build(db,rid)
-        plan,etag,stale=regression.access(db,data,'plan')
+        data,evidence=board.document(db,rid)
+        plan,etag,stale=regression.access(db,data,'plan',user=user,evidence=evidence)
         if self.post:
             if stale or match!=etag or args.get('tag')!=data['tag']:
                 raise Problem('Релиз или план изменились. Сверьте план.',409)
             raw=compact.result_text(plan,rid,args.get('entries'))
-            return self.respond(regression.access(db,data,'results',raw,user,match))
+            return self.respond(regression.access(db,data,'results',raw,user,match,evidence=evidence))
+        if stale and user['role']=='viewer':
+            raise Problem('Состав релиза изменился. Откройте сохранённый план в Markdown.',409)
         items=compact.plan_items(plan,data,selector)
         self.headers.extend([('ETag',etag),('X-Plan-Stale',str(int(stale)))])
         return self.respond(dict(rid=rid,tag=data['tag'],stale=stale,items=items))

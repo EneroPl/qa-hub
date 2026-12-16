@@ -6,9 +6,9 @@ import time
 from collections import namedtuple
 from functools import lru_cache
 
-from . import mdreports as md, storage
+from . import mdreports as md, quality, storage
 from .planfix import BUG
-from .storage import Problem, location
+from .storage import Problem
 from .mdreports import safe
 
 ROW=re.compile(r'- \[([ x!?\-])\] \*\*([A-Za-z0-9_.-]{1,200})\*\* (.+)')
@@ -73,26 +73,26 @@ def _task_inputs(task,tag,report,path):
     return Evidence(task,report,bugs,checks,notes,filtered or len(bugs)!=len(task['planfixIssues']))
 
 
-def _inputs(db,board,records=None):
+def inputs(db,board,records=None,paths=None):
     if records is None:
-        records={g['task']:g for g in storage.catalog(db)}
+        paths={}
+        records={g['task']:g for g in storage.catalog(db,[t['id'] for t in board['tasks']],paths)}
     for task in sorted(board['tasks'],key=lambda t:int(t['id'])):
         tid=task['id']
         history=records.get(tid,{}).get('history',[])
         report=report_for(history,tid,board['tag'])
         path=None
         if report:
-            row=db.execute('SELECT sha FROM reports WHERE id=? AND task=?',(report['id'],tid)).fetchone()
-            path=location(row[0]) if row else None
+            path=paths.get(report['id'])
             if not path or not path.is_file():
                 report=path=None
         yield _task_inputs(task,board['tag'],report,path)
 
 
-def scope(db,board):
+def scope(db,board,evidence=None):
     """Expose just the membership and document references used for this plan."""
     tasks=[]
-    for item in _inputs(db,board):
+    for item in inputs(db,board) if evidence is None else evidence:
         task=item.task
         report=item.report
         ref=None
@@ -129,8 +129,7 @@ def latest(db,rid,kind,include_text=False):
                          WHERE rid=? AND kind=? ORDER BY rev DESC LIMIT 1''',(rid,kind)).fetchone()
 
 
-def summary(db,board,records=None):
-    inputs=list(_inputs(db,board,records))
+def summary(db,board,inputs):
     rid=board['id']
     result=latest(db,rid,'results')
     plan=latest(db,rid,'plan')
@@ -149,16 +148,16 @@ def stamp(text):
     return digest(MARKER.sub('- План: '+'0'*64,text).rstrip())
 
 
-def generate(db,board,inputs=None):
-    if inputs is None:
-        inputs=_inputs(db,board)
+def generate(db,board,evidence=None):
+    if evidence is None:
+        evidence=inputs(db,board)
     rid=board['id']
     lines=[f"# Регресс {board['tag']}",'',f"- Релиз: {rid}",'- План: '+'0'*64,'',
            '> Для каждой проверки поставьте [x] — пройдена, [!] — ошибка, [?] — заблокирована или [-] — пропущена.',
            '> При необходимости добавьте комментарий под проверкой. Не меняйте идентификаторы.']
     if any(not t['treeLoaded'] for t in board['tasks']):
         lines.extend(['','> Есть задачи без полного дерева Planfix. Обновите релиз перед прогоном.'])
-    for task,report,bugs,checks,notes,_ in inputs:
+    for task,report,bugs,checks,notes,_ in evidence:
         tid=task['id']
         if not bugs and not checks and not notes:
             continue
@@ -221,15 +220,26 @@ def validate_scope(text,entries,required,board):
                'В плане есть задача из другого релиза.')
 
 
-def access(db,board,kind,raw=None,user=None,match=None):
+def access(db,board,kind,raw=None,user=None,match=None,*,evidence=None):
     rid=board['id']
+    if user and user['role']=='viewer':
+        if raw is not None or kind not in ('plan','results'):
+            raise Problem('Доступно только чтение сохранённых документов.',403)
+        document=latest(db,rid,kind,True)
+        if not document:
+            raise Problem('Документ ещё не сохранён.',404)
+        status=board['regression']
+        stale=status['outdated'] if kind=='plan' else status['result']['stale']
+        return document['body'],'"'+digest(document['body'])+'"',stale
     saved=latest(db,rid,'plan',True)
     run=latest(db,rid,'results',True)
-    inputs=list(_inputs(db,board))
-    fingerprint=source(board,inputs)
+    if evidence is None:
+        evidence=list(inputs(db,board))
+    fingerprint=source(board,evidence)
     stale=bool(saved and saved['source']!=fingerprint)
     # Never offer a stale saved plan as the active test list. Keep its revision in storage.
-    fresh=generate(db,board,inputs)
+    need_fresh=raw is not None or kind=='generated' or not saved or stale
+    fresh=generate(db,board,evidence) if need_fresh else None
     plan=saved['body'] if saved and not stale else fresh
     stamp_id=MARKER.search(plan)[1]
     # Both writes use the validator of GET plan.md. Each accepted run advances it.
@@ -270,4 +280,5 @@ def access(db,board,kind,raw=None,user=None,match=None):
         rev=run['rev']+1 if run else 1
     db.execute('INSERT INTO regression_docs VALUES(?,?,?,?,?,?,?,?,?)',
                (rid,kind,rev,text,fingerprint,stamp_id,json.dumps(summary_data),user['id'],int(time.time())))
+    quality.qa_changed(db,rid)
     return dict(rev=rev,summary=summary_data)

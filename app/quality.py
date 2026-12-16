@@ -18,6 +18,19 @@ def init(db):
             rid INTEGER PRIMARY KEY REFERENCES releases(id), since INTEGER NOT NULL,
             observed INTEGER NOT NULL, seq INTEGER NOT NULL DEFAULT 0, auto_started INTEGER DEFAULT 0,
             full_sync INTEGER DEFAULT 0, last_auto INTEGER DEFAULT 0);
+        CREATE TABLE IF NOT EXISTS release_index(
+            rid INTEGER PRIMARY KEY REFERENCES releases(id) ON DELETE CASCADE,
+            labels TEXT, qa INTEGER NOT NULL DEFAULT 0);
+        CREATE TRIGGER IF NOT EXISTS invalidate_labels AFTER UPDATE OF items ON releases
+            BEGIN UPDATE release_index SET labels=NULL WHERE rid=NEW.id; END;
+        CREATE TABLE IF NOT EXISTS directory_stamp(singleton INTEGER PRIMARY KEY, stamp TEXT NOT NULL);
+        INSERT OR IGNORE INTO directory_stamp VALUES(1,hex(randomblob(12)));
+        CREATE TRIGGER IF NOT EXISTS directory_added AFTER INSERT ON releases
+            BEGIN UPDATE directory_stamp SET stamp=hex(randomblob(12)); END;
+        CREATE TRIGGER IF NOT EXISTS directory_removed AFTER DELETE ON releases
+            BEGIN UPDATE directory_stamp SET stamp=hex(randomblob(12)); END;
+        CREATE TRIGGER IF NOT EXISTS directory_changed AFTER UPDATE OF tag,status,synced,error ON releases
+            BEGIN UPDATE directory_stamp SET stamp=hex(randomblob(12)); END;
         CREATE TABLE IF NOT EXISTS daily(
             rid INTEGER REFERENCES releases(id), day TEXT, ready INTEGER, total INTEGER,
             PRIMARY KEY(rid,day));
@@ -36,6 +49,24 @@ def init(db):
     db.execute('BEGIN IMMEDIATE')
     for row in db.execute('SELECT * FROM releases WHERE id NOT IN (SELECT rid FROM monitoring)').fetchall():
         observe(db,row['id'],None)
+    # Backfill old installations without creating Planfix observations or QA events.
+    for row in db.execute('''SELECT id,items FROM releases WHERE id NOT IN
+                             (SELECT rid FROM release_index WHERE labels IS NOT NULL)'''):
+        index_columns(db,row['id'],json.loads(row['items']))
+
+
+def index_columns(db,rid,items):
+    from .board import collect_statuses
+    tasks,bugs=set(),set()
+    collect_statuses(items,tasks,bugs)
+    db.execute('''INSERT INTO release_index(rid,labels) VALUES(?,?)
+                  ON CONFLICT(rid) DO UPDATE SET labels=excluded.labels''',
+               (rid,json.dumps([sorted(tasks),sorted(bugs)],ensure_ascii=False)))
+
+
+def qa_changed(db,rid):
+    db.execute('''INSERT INTO release_index(rid,qa) VALUES(?,1)
+                  ON CONFLICT(rid) DO UPDATE SET qa=qa+1''',(rid,))
 
 
 def normalize(title):
@@ -124,6 +155,7 @@ def published(db,task,tag):
         items=json.loads(r['items'])
         if task in items:
             reconcile(db,r['id'],tag,items,task)
+            qa_changed(db,r['id'])
 
 
 # Only the latest revision of each version contributes to the live index.
@@ -152,6 +184,7 @@ def observe(db,rid,previous,*,full=False,automatic=False,now=None):
     now=int(time.time()) if now is None else now
     release=db.execute('SELECT * FROM releases WHERE id=?',(rid,)).fetchone()
     items=json.loads(release['items'])
+    index_columns(db,rid,items)
     db.execute('INSERT OR IGNORE INTO monitoring(rid,since,observed) VALUES(?,?,?)',(rid,now,now))
     db.execute('''UPDATE monitoring SET seq=seq+1,observed=?,
                   full_sync=CASE WHEN ? THEN ? ELSE full_sync END,
@@ -224,7 +257,7 @@ def report(db,rid,until=None,period='all',kind='all'):
     release=db.execute('SELECT * FROM releases WHERE id=?',(rid,)).fetchone()
     if not release:
         raise storage.Problem('Релиз не найден.',404)
-    meta=db.execute('SELECT * FROM monitoring WHERE rid=?',(rid,)).fetchone()
+    meta=db.execute('SELECT m.*,coalesce(i.qa,0) AS qaSeq FROM monitoring m LEFT JOIN release_index i USING(rid) WHERE m.rid=?',(rid,)).fetchone()
     if not meta:
         raise storage.Problem('Ещё нет снимка релиза.',404)
     counts=dict(db.execute('SELECT kind,count(*) FROM release_events WHERE rid=? GROUP BY kind',(rid,)))
@@ -247,7 +280,7 @@ def report(db,rid,until=None,period='all',kind='all'):
         '''SELECT id,seq,created,kind,task,name,issue,title,before,after FROM release_events
            WHERE rid=? AND id<? AND created>=? AND seq>=? AND (?='all' OR kind=?)
            ORDER BY id DESC LIMIT 101''',(rid,until or 2**63-1,start,meta['seq'] if period=='last' else 0,kind,kind))]
-    return dict(since=meta['since'],observed=meta['observed'],seq=meta['seq'],lastAuto=meta['last_auto'],
+    return dict(since=meta['since'],observed=meta['observed'],seq=meta['seq'],qaSeq=meta['qaSeq'],lastAuto=meta['last_auto'],
                 fullSync=meta['full_sync'],tasks=len(members),ever=len(ever),
                 planfix=bugs,baseline=initial,qa=sum(not v for v in qa.values()),
                 counts=counts,days=days,events=events[:100],more=len(events)>100)

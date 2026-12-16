@@ -12,7 +12,8 @@ ROOT = Path(__file__).resolve().parents[1]
 DATA = Path(os.environ.get("QA_DATA", ROOT / "data")).resolve()
 FILES = DATA / 'files'
 TEMP = DATA / 'inbox'
-ROLES = ('viewer', 'tester', 'admin')
+TEST_ROLES = ('tester','admin')
+ROLES = ('viewer', *TEST_ROLES)
 
 
 class Problem(Exception):
@@ -148,6 +149,14 @@ def init():
           rid INTEGER NOT NULL REFERENCES releases(id) ON DELETE CASCADE,
           task TEXT NOT NULL, created INTEGER NOT NULL, PRIMARY KEY(uid,rid,task));
         CREATE INDEX IF NOT EXISTS subscriptions_by_task ON subscriptions(rid,task);
+        CREATE TABLE IF NOT EXISTS paused_releases(
+          rid INTEGER PRIMARY KEY REFERENCES releases(id) ON DELETE CASCADE, signals TEXT NOT NULL);
+        CREATE VIEW IF NOT EXISTS active_subscriptions AS
+          SELECT s.* FROM subscriptions s WHERE NOT EXISTS
+          (SELECT 1 FROM paused_releases p WHERE p.rid=s.rid);
+        CREATE VIEW IF NOT EXISTS active_chronicle AS
+          SELECT c.* FROM chronicle c WHERE NOT EXISTS
+          (SELECT 1 FROM paused_releases p WHERE p.rid=c.rid);
         CREATE TABLE IF NOT EXISTS planfix_accounts(
           uid INTEGER PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
           employee TEXT NOT NULL UNIQUE, enabled INTEGER NOT NULL DEFAULT 0);
@@ -228,23 +237,33 @@ def dismissed(db,report):
     return tuple(r[0] for r in db.execute('SELECT item FROM dismissed_issues WHERE report=? ORDER BY item',(report,)))
 
 
-def catalog(db, task=None):
-    sql = """SELECT r.*,u.name FROM reports r LEFT JOIN authors u ON r.uid=u.id
+def history(db, task=None, paths=None):
+    """Read selected histories in one query. Filesystem paths stay off the wire."""
+    sql = """SELECT r.*,u.name,
+             (SELECT group_concat(d.item) FROM dismissed_issues d WHERE d.report=r.id) AS hidden
+             FROM reports r LEFT JOIN authors u ON r.uid=u.id
              WHERE json_extract(r.payload,'$.format')='md'"""
     args = ()
-    if task is not None:
+    if isinstance(task,str):
         sql += ' AND r.task=?'
         args = (task,)
+    elif task is not None:
+        sql += ' AND r.task IN (SELECT value FROM json_each(?))'
+        args = (json.dumps(list(task)),)
     sql += ' ORDER BY r.task, r.version DESC, r.rev DESC'
-    groups = {}
-    hidden={}
-    for ident,index in db.execute('SELECT report,item FROM dismissed_issues ORDER BY report,item'):
-        hidden.setdefault(ident,[]).append(index)
     for row in db.execute(sql, args):
         item = metadata(row)
-        if row['id'] in hidden:
-            item['dismissed']=hidden[row['id']]
+        if row['hidden']:
+            item['dismissed']=sorted(map(int,row['hidden'].split(',')))
             item['bugs']=max(0,item.get('bugs',0)-len(item['dismissed']))
+        if paths is not None:
+            paths[row['id']]=location(row['sha'])
+        yield item
+
+
+def catalog(db, task=None, paths=None):
+    groups = {}
+    for item in history(db,task,paths):
         key = item['task']
         if key not in groups:
             groups[key] = {**item, 'history': []}

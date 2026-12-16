@@ -37,6 +37,7 @@ async function employeeDialog(person){
 }
 
 function ticketBell(t){
+  if(!editable())return '';
   const label=t.subscribed?'Отписаться от задачи':'Подписаться на задачу';
   return `<button type="button" class="ticket-bell" data-act="book-card" aria-pressed="${!!t.subscribed}"
     title="${label}" aria-label="${label} №${t.id}" ${t.followingPending?'disabled':''}>${icon('bell')}</button>`
@@ -71,7 +72,8 @@ async function changeSubscription(onCard,button,nav){
 }
 
 function subscriptionControl(data){
-  if(data.subscriptionClosed)return `<p class="muted">${icon('archive')} Релиз закрыт. Подписки завершены.</p>`;
+  if(!editable())return '';
+  if(data.subscriptionClosed)return `<p class="muted">${icon('archive')} ${data.automatic?'Ручные подписки приостановлены до возврата релиза в работу.':'Релиз закрыт. Подписки завершены.'}</p>`;
   return button('book-follow',data.subscribed?'Отписаться':'Подписаться',data.subscribed?'ok':'bell',
     data.subscribed?'btn following':'btn primary')
 }
@@ -140,7 +142,7 @@ function refreshLive(){
 }
 
 function startLive(){
-  if(!session.taskbookSocket||session.setup||!window.WebSocket){stopLive();return}
+  if(!editable()||!session.taskbookSocket||session.setup||!window.WebSocket){stopLive();return}
   if(liveOwner!==me.id)stopLive();
   if(liveWS)return;
   clearTimeout(liveReconnect);
@@ -176,6 +178,7 @@ document.addEventListener('visibilitychange',()=>{if(!document.hidden&&liveReady
 
 function watchTaskbook(){
   clearTimeout(bookTimer);
+  if(!editable())return;
   const nav=navigation;
   bookTimer=setTimeout(async()=>{
     if(!me||nav!==navigation)return;
