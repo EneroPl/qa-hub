@@ -134,7 +134,7 @@ function taskMedia(release,task,bugs){
       }
     }finally{running=false}
   }
-  function bind(root,update=()=>{}){
+  function bind(root){
     page??=root;
     const observer=new IntersectionObserver(entries=>{
       for(const entry of entries){
@@ -160,7 +160,7 @@ function taskMedia(release,task,bugs){
           const group={files:mediaList([...initial,...result.files]),warnings:result.warnings||[],until:Date.now()+15*60*1000};
           loaded.set(bug.id,group);
           known.set(bug.id,group.files.length>0);
-          if(root.isConnected){render(bug);update()}
+          if(root.isConnected)render(bug)
           return group
         }:null;
         mediaGallery(bug.label+' · '+bug.title,'bug-'+bug.id,cached?.files||initial,load)
