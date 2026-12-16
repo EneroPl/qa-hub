@@ -201,23 +201,70 @@ class CatalogTests(unittest.TestCase):
                 with self.assertRaises(SystemExit):
                     server.check_origin()
 
-    def test_regression_release_import(self):
-        index = storage.DATA / 'index.json'
-        associations = storage.DATA / 'release-map.json'
-        group = {'tasks':['a','b','c'], 'aliases':['34']}
-        associations.write_text(json.dumps({'v3.34.0':group}), 'utf8')
-        rows = [{'id':i, 'task':task, 'release':release, 'title':f'check {i}'}
-                for i,(task,release) in enumerate([('a',None),('b',34),('a','35'),('c','34'),
-                                                  ('d',None), ('e','34')])]
-        index.write_text(json.dumps({'cases':rows}), 'utf8')
-        storage.import_cases(index)
-        cases = self.owner.request('/api/cases')
-        self.assertEqual([r['id'] for r in cases],list(range(6)))
-        self.assertEqual([r['release'] for r in cases],['v3.34.0','v3.34.0','35','v3.34.0',None,'34'])
-        associations.write_text(json.dumps({'v3.34.0':group,'v3.35.0':group}), 'utf8')
-        with self.assertRaises(storage.Problem):
-            storage.import_cases(index)
-        self.assertEqual(self.owner.request('/api/cases'),cases)
+    def test_delete_is_admin_only_and_requires_specific_confirmation(self):
+        self.protect()
+        actor=self.account('admin','manager')
+        tester=self.account('tester','author')
+        target=dict(id=3,login='author',confirmed=True)
+        endpoint='/api/users/delete'
+        Browser(self).request(endpoint,target,401)
+        tester.request(endpoint,dict(id=2,login='manager',confirmed=True),403)
+        actor.request(endpoint,dict(id=1,login='admin',confirmed=True),403)
+        actor.request(endpoint,dict(id=2,login='manager',confirmed=True),403)
+        key=actor.request('/api/codex',dict(action='create'))['token']
+        actor.request(endpoint,target,403,{'HTTP_X_QA_CODEX':key})
+        actor.request(endpoint,target,403,{'HTTP_ORIGIN':'https://example.org'})
+        actor.request(endpoint,{**target,'login':'wrong'},409)
+        actor.request(endpoint,{**target,'confirmed':False},400)
+        actor.request(endpoint,{**target,'id':True},403)
+        self.assertEqual(len(actor.request('/api/users')),3)
+        actor.request('/api/users',dict(id=3,role='viewer'))
+        tester.request('/api/login',dict(login='author',password=self.pw))
+        actor.request(endpoint,target)
+        tester.request('/api/me',None,401)
+        self.assertEqual(len(actor.request('/api/users')),2)
+        with storage.database() as db:
+            self.assertIsNone(db.execute('SELECT id FROM authors WHERE id=3').fetchone())
+
+    def test_delete_revokes_access_releases_login_and_preserves_authorship(self):
+        self.protect()
+        user=self.account('admin','original')
+        user.request('/api/profile',dict(name='Автор',compact=True))
+        invite=user.request('/api/invitations',dict(login='invite',name='Guest',role='tester'))
+        token=invite['url'].split('#join=')[1]
+        key=user.request('/api/codex',dict(action='create'))['token']
+        device='codex_'+secrets.token_urlsafe(32)
+        with storage.database() as db:
+            db.execute("INSERT INTO codex_devices(uid,digest,code,created) VALUES(2,?,'12345678',1)",
+                       (server.uid_key(device),))
+        user.publish(user.preview())
+        staged=user.preview(2)
+        temp=storage.TEMP/(staged['token']+'.part')
+        self.assertTrue(temp.exists())
+        delete=dict(id=2,login='original',confirmed=True)
+        self.owner.request('/api/users/delete',delete)
+        self.assertFalse(temp.exists())
+        user.request('/api/me',None,401)
+        user.request('/api/login',dict(login='original',password=self.pw),401)
+        user.request('/api/join',dict(token=token),410)
+        for credential in (device,key):
+            user.request('/api/releases',None,401,{'HTTP_X_QA_CODEX':credential})
+        with storage.database() as db:
+            self.assertIsNone(db.execute('SELECT * FROM users WHERE id=2').fetchone())
+            for table in ('sessions','codex_keys','codex_devices','preferences','pending'):
+                self.assertFalse(db.execute(f'SELECT 1 FROM {table} WHERE uid=2').fetchone())
+            self.assertEqual(db.execute('PRAGMA foreign_key_check').fetchall(),[])
+        storage.init()
+        invite=self.owner.request('/api/invitations',dict(login='ORIGINAL',name='Другой',role='tester'))
+        joined=user.request('/api/join',dict(token=invite['url'].split('#join=')[1],password=self.pw))
+        self.assertGreater(joined['id'],2)
+        self.owner.request('/api/users/delete',delete,404)
+        self.assertEqual(user.request('/api/reports')[0]['author'],'Автор')
+        self.assertFalse(user.request('/api/me')['preferences']['compact'])
+        user.preview(title='Edit',code=403)
+        user.publish(staged,410)
+        user.publish(user.preview(2))
+        self.assertEqual([r['author'] for r in user.request('/api/reports')[0]['history']],['Другой','Автор'])
 
 
 if __name__=='__main__':

@@ -47,6 +47,24 @@ class IncomingTests(unittest.TestCase):
             h['HTTP_IDEMPOTENCY_KEY']=secrets.token_hex(16)
         return self.client.request(INBOX,body or self.body,code,h)
 
+    def test_deleted_sender_does_not_lose_or_transfer_pending_reports(self):
+        cred=dict(login='guest',password='temporary-secret')
+        self.owner.request('/api/users',dict(**cred,role='tester',name='Иван'))
+        uid=self.client.request('/api/login',cred)['id']
+        self.release(801,'v2.11.0',{'903':self.title})
+        key={'HTTP_IDEMPOTENCY_KEY':secrets.token_hex(16),'CONTENT_TYPE':'application/json'}
+        saved=self.client.request(INBOX,self.body,headers=key)
+        path='/api/inbox/'+str(saved['id'])
+        self.owner.request('/api/users/delete',dict(id=uid,login=cred['login'],confirmed=True))
+        self.owner.request('/api/users',dict(**cred,role='tester',name='Пётр'))
+        self.client.request('/api/login',cred)
+        self.client.request(path,None,404)
+        self.client.request(INBOX+'/'+key['HTTP_IDEMPOTENCY_KEY'],None,404)
+        self.assertEqual(self.owner.request('/api/inbox')[0]['author'],'Иван')
+        selected=self.owner.request(path)['choices'][0]
+        self.assertEqual(self.owner.request(path,selected)['status'],'published')
+        self.assertEqual(self.owner.request('/api/reports')[0]['author'],'Иван')
+
     def test_exact_and_idempotency(self):
         saved=self.send()
         self.assertEqual(saved['status'],'published')

@@ -8,8 +8,6 @@ import time
 from contextlib import contextmanager
 from pathlib import Path
 
-from .reports import NAME, extract
-
 ROOT = Path(__file__).resolve().parents[1]
 DATA = Path(os.environ.get("QA_DATA", ROOT / "data")).resolve()
 FILES = DATA / 'files'
@@ -35,15 +33,65 @@ def database():
         db.close()
 
 
+# Access is tied to users. Historical documents only need an author's ID and display name.
+AUTHOR_TABLES = {
+    'users': """
+          id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, login TEXT UNIQUE COLLATE NOCASE,
+          role TEXT NOT NULL, secret TEXT, active INTEGER DEFAULT 1""",
+    'reports': """
+          id INTEGER PRIMARY KEY AUTOINCREMENT, task TEXT NOT NULL, version INTEGER NOT NULL, rev INTEGER NOT NULL,
+          sha TEXT NOT NULL UNIQUE, payload TEXT NOT NULL, uid INTEGER REFERENCES authors(id),
+          created INTEGER NOT NULL, UNIQUE(task,version,rev)""",
+    'dismissed_issues': """
+          report INTEGER NOT NULL REFERENCES reports(id), item INTEGER NOT NULL,
+          uid INTEGER NOT NULL REFERENCES authors(id), created INTEGER NOT NULL, PRIMARY KEY(report,item)""",
+    'report_inbox': """
+          id INTEGER PRIMARY KEY AUTOINCREMENT, uid INTEGER NOT NULL REFERENCES authors(id), fingerprint TEXT NOT NULL,
+          title TEXT NOT NULL, keywords TEXT NOT NULL, task TEXT, tag TEXT, body TEXT, created INTEGER NOT NULL,
+          report INTEGER REFERENCES reports(id), reviewer INTEGER REFERENCES authors(id),
+          UNIQUE(uid,fingerprint)""",
+    'regression_docs': """
+          rid INTEGER NOT NULL REFERENCES releases(id), kind TEXT NOT NULL,
+          rev INTEGER NOT NULL, body TEXT NOT NULL, source TEXT NOT NULL,
+          plan TEXT NOT NULL, summary TEXT NOT NULL, uid INTEGER NOT NULL REFERENCES authors(id),
+          created INTEGER NOT NULL, PRIMARY KEY(rid,kind,rev)"""
+}
+
+
+def init_authors(db):
+    # Replace the old foreign keys atomically. Preserve IDs, including the highest
+    # issued account ID, so a recreated login cannot inherit any author rights.
+    db.execute('PRAGMA journal_mode=WAL')
+    db.execute('PRAGMA foreign_keys=OFF')
+    db.execute('BEGIN IMMEDIATE')
+    existing = {r[0] for r in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+    if 'authors' not in existing:
+        db.execute('CREATE TABLE authors(id INTEGER PRIMARY KEY, name TEXT NOT NULL)')
+        for table, columns in AUTHOR_TABLES.items():
+            if table not in existing:
+                db.execute(f'CREATE TABLE {table} ({columns})')
+                continue
+            db.execute(f'CREATE TABLE new_{table} ({columns})')
+            db.execute(f'INSERT INTO new_{table} SELECT * FROM {table}')
+            db.execute(f'DROP TABLE {table}')
+            db.execute(f'ALTER TABLE new_{table} RENAME TO {table}')
+        db.execute('INSERT INTO authors SELECT id,name FROM users')
+        if db.execute('PRAGMA foreign_key_check').fetchone():
+            raise RuntimeError('Cannot migrate QA Hub authors without losing referenced records')
+    db.execute("""CREATE TRIGGER IF NOT EXISTS add_author AFTER INSERT ON users
+                  BEGIN INSERT INTO authors VALUES (NEW.id,NEW.name); END""")
+    db.execute("""CREATE TRIGGER IF NOT EXISTS rename_author AFTER UPDATE OF name ON users
+                  BEGIN UPDATE authors SET name=NEW.name WHERE id=NEW.id; END""")
+    db.commit()
+    db.execute('PRAGMA foreign_keys=ON')
+
+
 def init():
     for p in (DATA, FILES, TEMP):
         p.mkdir(parents=True, exist_ok=True)
     with database() as db:
+        init_authors(db)
         db.executescript("""
-        PRAGMA journal_mode=WAL;
-        CREATE TABLE IF NOT EXISTS users(
-          id INTEGER PRIMARY KEY, name TEXT NOT NULL, login TEXT UNIQUE COLLATE NOCASE,
-          role TEXT NOT NULL, secret TEXT, active INTEGER DEFAULT 1);
         INSERT OR IGNORE INTO users(id,name,login,role) VALUES (1,'Administrator','admin','admin');
         CREATE TABLE IF NOT EXISTS sessions(
           key TEXT PRIMARY KEY, uid INTEGER REFERENCES users(id), expires INTEGER);
@@ -61,20 +109,8 @@ def init():
           id INTEGER PRIMARY KEY AUTOINCREMENT, key TEXT UNIQUE NOT NULL,
           login TEXT UNIQUE COLLATE NOCASE NOT NULL, name TEXT NOT NULL, role TEXT NOT NULL,
           issuer INTEGER REFERENCES users(id), expires INTEGER NOT NULL);
-        CREATE TABLE IF NOT EXISTS reports(
-          id INTEGER PRIMARY KEY, task TEXT NOT NULL, version INTEGER NOT NULL, rev INTEGER NOT NULL,
-          sha TEXT NOT NULL UNIQUE, payload TEXT NOT NULL, uid INTEGER REFERENCES users(id),
-          created INTEGER NOT NULL, UNIQUE(task,version,rev));
         CREATE TABLE IF NOT EXISTS pending(
           token TEXT PRIMARY KEY, uid INTEGER, created INTEGER, payload TEXT, previous INTEGER);
-        CREATE TABLE IF NOT EXISTS dismissed_issues(
-          report INTEGER NOT NULL REFERENCES reports(id), item INTEGER NOT NULL,
-          uid INTEGER NOT NULL REFERENCES users(id), created INTEGER NOT NULL, PRIMARY KEY(report,item));
-        CREATE TABLE IF NOT EXISTS report_inbox(
-          id INTEGER PRIMARY KEY, uid INTEGER NOT NULL REFERENCES users(id), fingerprint TEXT NOT NULL,
-          title TEXT NOT NULL, keywords TEXT NOT NULL, task TEXT, tag TEXT, body TEXT, created INTEGER NOT NULL,
-          report INTEGER REFERENCES reports(id), reviewer INTEGER REFERENCES users(id),
-          UNIQUE(uid,fingerprint));
         CREATE TABLE IF NOT EXISTS inbox_receipts(
           uid INTEGER NOT NULL REFERENCES users(id), token TEXT NOT NULL,
           entry INTEGER NOT NULL REFERENCES report_inbox(id), PRIMARY KEY(uid,token));
@@ -85,11 +121,6 @@ def init():
         CREATE TABLE IF NOT EXISTS preferences(
           uid INTEGER PRIMARY KEY REFERENCES users(id), pinned INTEGER REFERENCES releases(id),
           compact INTEGER NOT NULL);
-        CREATE TABLE IF NOT EXISTS regression_docs(
-          rid INTEGER NOT NULL REFERENCES releases(id), kind TEXT NOT NULL,
-          rev INTEGER NOT NULL, body TEXT NOT NULL, source TEXT NOT NULL,
-          plan TEXT NOT NULL, summary TEXT NOT NULL, uid INTEGER NOT NULL REFERENCES users(id),
-          created INTEGER NOT NULL, PRIMARY KEY(rid,kind,rev));
         """)
         cleanup(db)
     for f in TEMP.glob("*.part"):
@@ -125,7 +156,6 @@ def public_user(row):
 
 def metadata(row):
     item = json.loads(row['payload'])
-    item.pop('scripts', None)
     item.pop('sha', None)
     return dict(**item, id=row['id'], rev=row['rev'], created=row['created'],
                 author=row['name'] or 'Импорт', uid=row['uid'])
@@ -136,10 +166,11 @@ def dismissed(db,report):
 
 
 def catalog(db, task=None):
-    sql = """SELECT r.*,u.name FROM reports r LEFT JOIN users u ON r.uid=u.id"""
+    sql = """SELECT r.*,u.name FROM reports r LEFT JOIN authors u ON r.uid=u.id
+             WHERE json_extract(r.payload,'$.format')='md'"""
     args = ()
     if task is not None:
-        sql += ' WHERE r.task=?'
+        sql += ' AND r.task=?'
         args = (task,)
     sql += ' ORDER BY r.task, r.version DESC, r.rev DESC'
     groups = {}
@@ -159,7 +190,7 @@ def catalog(db, task=None):
 
 
 def location(sha):
-    return FILES / (sha+'.html')
+    return FILES / (sha+'.md')
 
 
 def latest(db, task):
@@ -208,7 +239,7 @@ def publish(db, src, info, uid=None, revision=1, created=None):
 
 def carry_dismissals(db,info,revision,ident,dest):
     """An unrelated edit of the same report must not restore a rejected bug."""
-    from .mdreports import registry
+    from .mdreports import read
     old=db.execute('SELECT id,sha,payload FROM reports WHERE task=? AND version=? AND rev=?',
                    (info['task'],info['version'],revision-1)).fetchone()
     if not old or json.loads(old['payload']).get('release')!=info.get('release'):
@@ -216,65 +247,11 @@ def carry_dismissals(db,info,revision,ident,dest):
     rows=db.execute('SELECT item,uid,created FROM dismissed_issues WHERE report=?',(old['id'],)).fetchall()
     if not rows:
         return
-    issues=registry(location(old['sha']))['issues']
+    issues=read(location(old['sha']))['issues']
     def identity(bug):
         return str(bug['id']),bug.get('title'),bug.get('criterion')
     prior={identity(issues[row['item']-1]):row for row in rows}
-    for n,bug in enumerate(registry(dest)['issues'],1):
+    for n,bug in enumerate(read(dest)['issues'],1):
         match=prior.get(identity(bug))
         if match and not bug.get('technical') and not bug.get('incidental'):
             db.execute('INSERT INTO dismissed_issues VALUES(?,?,?,?)',(ident,n,match['uid'],match['created']))
-
-
-def import_cases(index):
-    """Import regression cases, resolving only confirmed task/release associations."""
-    releases = DATA / 'release-map.json'
-    confirmed = {}
-    if releases.is_file():
-        for name, group in json.loads(releases.read_text('utf-8-sig')).items():
-            for task in group['tasks']:
-                key = str(task)
-                if key in confirmed:
-                    raise Problem(f'У задачи {key} несколько привязок в release-map.json.')
-                confirmed[key] = (name, group.get('aliases', []))
-    data = json.loads(index.read_text('utf-8-sig'))
-    fields = ('id','title','task','taskTitle','kind','pre','actions','expected','smoke','platforms')
-    cases = []
-    for row in data['cases']:
-        release = str(row['release']).strip() if row.get('release') is not None else ''
-        entry = confirmed.get(str(row['task']))
-        if entry and (not release or release in entry[1]):
-            release = entry[0]
-        cases.append({**{k: row.get(k) for k in fields}, 'release': release or None})
-    tmp = TEMP / (secrets.token_hex(20)+'.part')
-    try:
-        tmp.write_text(json.dumps(cases, ensure_ascii=False), 'utf8')
-        os.replace(tmp, DATA / 'cases.json')
-    finally:
-        tmp.unlink(missing_ok=True)
-
-
-def import_local(source):
-    base = source / 'Отчёты'
-    if not base.is_dir():
-        raise Problem('Папка отчётов не найдена.')
-    added = 0
-    for folder in sorted(base.iterdir()):
-        if not folder.is_dir() or ' — ' not in folder.name:
-            continue
-        for here in (folder, folder / 'Материалы'):
-            for path in sorted(here.glob('*-Report-v*.html')):
-                match = NAME.fullmatch(path.name)
-                if not match or match[1] != folder.name.split(' — ')[0] or path.is_symlink():
-                    continue
-                with database() as db:
-                    if db.execute('SELECT 1 FROM reports WHERE task=? AND version=?',
-                                  (match[1], int(match[2]))).fetchone():
-                        continue
-                    info = extract(path, path.name, archive=here != folder)
-                    publish(db, path, info, created=int(path.stat().st_mtime))
-                    added += 1
-    index = source / 'regression' / 'index.json'
-    if index.is_file():
-        import_cases(index)
-    return added

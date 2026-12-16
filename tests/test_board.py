@@ -190,10 +190,11 @@ class ReleaseTests(unittest.TestCase):
         self.client.request('/api/profile',{'pinned':800,'name':'Мария','compact':True})
         self.assertEqual(self.client.request('/api/me')['preferences'],{'pinned':800,'compact':1})
         self.client.request('/api/profile',{'pinned':111,'name':'Мария'},400)
-        history={'history':[{'release':'v2.11.0'},{'release':'10'},{'release':'v2.10.0'}]}
-        self.assertEqual(board.report_for(history,'v2.10.0',True)['release'],'10')
-        self.assertEqual(board.report_for(history,'v2.10.0',False)['release'],'v2.10.0')
-        self.assertIsNone(board.report_for(history,'v2.12.0',False))
+        history=[dict(task='901',release=tag) for tag in ('v2.11.0','10','v2.10.0')]
+        select=board.regression.report_for
+        self.assertEqual(select(history,'901','v2.10.0'),history[-1])
+        self.assertIsNone(select(history,'902','v2.10.0'))
+        self.assertIsNone(select(history,'901','v2.12.0'))
 
     def test_keep_alive_and_retry_interrupted_read(self):
         first,second=MagicMock(),MagicMock()

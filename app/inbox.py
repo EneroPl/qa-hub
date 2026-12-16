@@ -118,7 +118,6 @@ def submit(db,user,key,args,origin,publish):
     require(re.fullmatch(TOKEN,key),'Нужен Idempotency-Key из 16–80 символов.')
     fingerprint=hashlib.sha256(json.dumps(args,sort_keys=True,ensure_ascii=False).encode()).hexdigest()
     uid=user['id']
-    db.execute('BEGIN IMMEDIATE')
     previous=db.execute('''SELECT i.* FROM inbox_receipts k JOIN report_inbox i ON i.id=k.entry
                            WHERE k.uid=? AND k.token=?''',(uid,key)).fetchone()
     if previous:
@@ -154,13 +153,14 @@ def pending(db,user,count=False):
         return db.execute("SELECT count(*) FROM report_inbox WHERE report IS NULL AND (uid=? OR ?='admin')",
                           (user['id'],user['role'])).fetchone()[0]
     return [dict(r) for r in db.execute('''SELECT i.id,i.title,i.task,i.tag,i.created,u.name AS author
-             FROM report_inbox i JOIN users u ON i.uid=u.id
+             FROM report_inbox i JOIN authors u ON i.uid=u.id
              WHERE i.report IS NULL AND (i.uid=? OR ?='admin') ORDER BY i.id DESC''',(user['id'],user['role']))]
 
 
 def review(db,user,ident,args,publish,etag):
     check_actor(user)
-    db.execute('BEGIN' if args is None else 'BEGIN IMMEDIATE')
+    if args is None:
+        db.execute('BEGIN')
     row=db.execute("SELECT * FROM report_inbox WHERE id=? AND (uid=? OR ?='admin')",
                    (ident,user['id'],user['role'])).fetchone()
     if not row:

@@ -410,35 +410,26 @@ class MarkdownTests(unittest.TestCase):
         self.assertIn(b'manual-01',self.get_plan()[0])
         self.assertEqual(self.c.headers['X-Plan-Stale'],'0')
 
-    def test_archive_requires_confirmed_release(self):
-        from app import reports
-        def publish(version,release,name):
-            data=dict(task='901',title='Календарь',version=version,date='2026-11-12',full=True,release=release,
-                      issues=[],checks=[dict(id='A',name=name),dict(id='B',name='Foreign',task='902'),
-                                        dict(id='C',name='Outside',release='v2.11.0'),
-                                        dict(id='D',name='Side',precondition='Попутная находка из №902')])
-            src=storage.TEMP/'old.html'
-            src.write_bytes(reports.REGISTRY+json.dumps(data).encode()+b'</script>')
-            with storage.database() as db:
-                storage.publish(db,src,reports.extract(src,f'901-Report-v{version}.html'))
-        publish(1,'','Fallback')
-        self.assertNotIn(b'Fallback',self.get_plan()[0])
-        bindings=storage.DATA/'release-map.json'
-        group=dict(tasks=['901'],aliases=['10'],planfix='https://example.planfix.ru/task/801')
-        bindings.write_text(json.dumps({'v2.10.0':group}),'utf8')
-        self.assertNotIn(b'Fallback',self.get_plan()[0])
-        group['planfix']='https://example.planfix.ru/task/800'
-        bindings.write_text(json.dumps({'v2.10.0':group}),'utf8')
-        self.assertIn(b'Fallback',self.get_plan()[0])
-        publish(2,'v2.10.0','Exact')
-        publish(3,'10','Short')
-        publish(4,'v2.11.0','Other')
-        text=self.get_plan()[0]
-        self.assertIn(b'Exact',text)
-        for value in [b'Fallback',b'Short',b'Other',b'Foreign',b'Outside',b'Side']:
-            self.assertNotIn(value,text)
+    def test_delete_preserves_regression_and_dismissals(self):
+        self.c.request('/api/password',dict(password='test-password'))
+        cred=dict(login='tester',password='test-password')
+        self.c.request('/api/users',dict(**cred,name='Тестировщик',role='tester'))
+        user=Browser(self)
+        uid=user.request('/api/login',cred)['id']
+        user.request(QA,REPORT,headers=MD)
+        user.request('/api/qa-issue',dict(task='901',release=800,action='dismiss',key='1-1'))
+        plan,headers=self.get_plan()
+        user.request(BASE+'plan.md',plan,headers=headers)
+        plan,headers=self.get_plan()
+        run=plan.replace(b'- [ ]',b'- [x]')
+        user.request(BASE+'results.md',run,headers=headers)
+        self.c.request('/api/users/delete',dict(id=uid,login='tester',confirmed=True))
+        self.assertEqual(self.c.request(BASE+'results.md'),run)
+        self.assertEqual(self.c.request('/api/board/800')['regression']['result']['author'],'Тестировщик')
+        self.assertEqual(self.c.request('/api/reports')[0]['dismissed'],[1])
+        self.c.request('/api/qa-issue',dict(task='901',release=800,action='restore',key='1-1'))
 
-    def test_reports_and_archive(self):
+    def test_reports_and_versions(self):
         self.c.request(QA,None,404)
         self.c.request(QA,REPORT,415)
         self.c.request('/api/reports/902.md',REPORT,422,MD)
@@ -539,20 +530,18 @@ class MarkdownTests(unittest.TestCase):
         self.assertEqual(before['tasks'][0]['readiness'],after['tasks'][0]['readiness'])
         self.assertIn('Две встречи',self.get_plan()[0].decode())
 
-    def test_archive_projection(self):
-        from app import reports
-        data=dict(task='901',title='Старый отчёт',version=1,date='2026-11-12',full=True,release='v2.10.0',
-                  issues=[dict(id='ID',title='Ошибка',summary='Повтор')],
-                  checks=[dict(id='A',name='Вход',actions='Зайти',expected='Готово',cells={'pc':{'status':'pass'}})])
-        src=storage.TEMP/'old.html'
-        src.write_bytes(reports.REGISTRY+json.dumps(data).encode()+b'</script>')
-        with storage.database() as db:
-            storage.publish(db,src,reports.extract(src,'901-Report-v1.html'))
-        self.assertIn('Зайти',self.c.request(QA).decode())
-        self.assertIn('Повтор',self.get_plan()[0].decode())
-        self.assertEqual(self.c.request('/file/1/download'),src.read_bytes())
-        self.c.request('/api/qa-issue',dict(task='901',release=800,action='dismiss',key='1-1'))
-        self.assertNotIn('## Баг ID',self.c.request(QA).decode())
-        self.assertIn('Зайти',self.c.request(QA).decode())
-        self.assertEqual(self.c.request('/file/1/download'),src.read_bytes())
-        self.c.request('/api/preview',src.read_bytes(),400,{'HTTP_X_REPORT_NAME':'901-Report-v1.html'})
+    def test_no_import_or_html_report_fallback(self):
+        (storage.DATA/'cases.json').write_text('[{"task":"901"}]','utf8')
+        (storage.FILES/'old.html').write_bytes(b'<html>old</html>')
+        storage.init()
+        self.assertEqual(self.c.request('/api/cases'),[])
+        self.assertEqual(self.c.request('/api/reports'),[])
+        self.c.request(QA,b'<html>old</html>',415,{'CONTENT_TYPE':'text/html'})
+        self.c.request(QA,b'<html>old</html>',422,MD)
+        self.c.request('/api/preview',b'<html>old</html>',422,{'HTTP_X_REPORT_NAME':'901.md'})
+        self.c.request(QA,REPORT,headers=MD)
+        files=list(storage.FILES.glob('*.md'))
+        self.assertEqual(len(files),1)
+        self.assertEqual(files[0].read_bytes(),REPORT)
+        self.assertEqual(self.c.request('/file/1/view'),REPORT)
+        self.assertIn('text/markdown',self.c.headers['Content-Type'])

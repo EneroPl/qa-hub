@@ -22,8 +22,7 @@ def selected_report(db,rid,task):
         raise Problem('Задачи нет в этом релизе.',404)
     tag=release['tag']
     reports=storage.catalog(db,task)
-    bindings=regression._release_map(dict(id=rid,tag=tag))
-    ref=regression._report(reports[0]['history'],task,tag,bindings) if reports else None
+    ref=regression.report_for(reports[0]['history'],task,tag) if reports else None
     if not ref:
         raise Problem('Отчёта для этого релиза нет.',404)
     row=db.execute('SELECT * FROM reports WHERE id=?',(ref['id'],)).fetchone()
@@ -34,12 +33,12 @@ def selected_report(db,rid,task):
 
 
 def brief(ref,path,tag,bug):
-    data=md.registry(path)
+    data=md.read(path)
     hidden=set(ref.get('dismissed',[]))
     bugs=[b for n,b in enumerate(data['issues'],1) if n not in hidden and
           not regression._outside(b) and regression._belongs(b,ref['task'],tag)]
     result=dict(task=ref['task'],release=tag,version=ref['version'],rev=ref['rev'],
-                format=ref.get('format','html'),verdict=ref.get('verdict'),title=ref['title'])
+                format=ref['format'],verdict=ref.get('verdict'),title=ref['title'])
     if bug is None:
         result['bugs']=[dict(id=b['id'],title=b.get('title'),criterion=b.get('criterion')) for b in bugs]
         result['checks']=len(data['checks'])
@@ -57,9 +56,7 @@ def brief(ref,path,tag,bug):
 
 
 def observations(ref,path,tag,entries):
-    if ref.get('format')!='md':
-        raise Problem('Архивная версия доступна только для чтения.',409)
-    text=md.render(path,ref)
+    text=md.render(path)
     data=md.parse(text)
     require(data['task']==ref['task'] and data['release']==tag,'Отчёт другой задачи или релиза.')
     bugs={b['id']:b for n,b in enumerate(data['issues'],1)

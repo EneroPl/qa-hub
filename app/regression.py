@@ -9,7 +9,7 @@ from functools import lru_cache
 from . import mdreports as md, storage
 from .planfix import BUG
 from .storage import Problem, location
-from .reports import safe
+from .mdreports import safe
 
 ROW=re.compile(r'- \[([ x!?\-])\] \*\*([A-Za-z0-9_.-]{1,200})\*\* (.+)')
 MARKER=re.compile(r'^- План: ([a-f0-9]{64})$',re.M)
@@ -23,35 +23,8 @@ def digest(value):
     return hashlib.sha256(value.encode()).hexdigest()
 
 
-# Regression is a narrower projection than the general report browser. An untagged
-# historical file needs an explicit task binding, never just a unique task number.
-def _release_map(board):
-    path=storage.DATA/'release-map.json'
-    if not path.is_file():
-        return {}
-    groups=json.loads(path.read_text('utf-8-sig'))
-    group=groups.get(board['tag'],{})
-    url=group.get('planfix','')
-    if url and url.rstrip('/').split('/')[-1]!=str(board['id']):
-        return {}
-    return {str(t):{'','-','—',*map(str,group.get('aliases',[]))} for t in group.get('tasks',[])}
-
-
-def _label(value):
-    return re.sub(r'^(?:релиз\s*)?v?\s*','',str(value or '').strip(),flags=re.I).casefold()
-
-
-def _report(history,tid,tag,bindings):
-    fallback=None
-    for item in history:
-        if item.get('legacy') or str(item['task'])!=tid:
-            continue
-        label=_label(item.get('release'))
-        if label==_label(tag):
-            return item
-        if fallback is None and label in bindings.get(tid,()):
-            fallback=item
-    return fallback
+def report_for(history,tid,tag):
+    return next((item for item in history if item['task']==tid and item['release']==tag),None)
 
 
 def _title(text):
@@ -59,7 +32,7 @@ def _title(text):
 
 
 def _belongs(item,tid,tag):
-    return str(item.get('task',tid))==tid and (not item.get('release') or _label(item['release'])==_label(tag))
+    return str(item.get('task',tid))==tid and (not item.get('release') or item['release']==tag)
 
 
 def _outside(item):
@@ -69,7 +42,7 @@ def _outside(item):
 
 @lru_cache(maxsize=32)
 def _qa_inputs(tid,tag,path,hidden=()):
-    data=md.registry(path) if path else {'issues':[],'checks':[]}
+    data=md.read(path) if path else {'issues':[],'checks':[]}
     primary,extra=[],[]
     for number,issue in enumerate(data['issues'],1):
         if number in hidden:
@@ -101,13 +74,12 @@ def _task_inputs(task,tag,report,path):
 
 
 def _inputs(db,board,records=None):
-    bindings=_release_map(board)
     if records is None:
         records={g['task']:g for g in storage.catalog(db)}
     for task in sorted(board['tasks'],key=lambda t:int(t['id'])):
         tid=task['id']
         history=records.get(tid,{}).get('history',[])
-        report=_report(history,tid,board['tag'],bindings)
+        report=report_for(history,tid,board['tag'])
         path=None
         if report:
             row=db.execute('SELECT sha FROM reports WHERE id=? AND task=?',(report['id'],tid)).fetchone()
@@ -126,7 +98,7 @@ def scope(db,board):
         ref=None
         if report:
             ref=dict(id=report['id'],task=task['id'],release=board['tag'],
-                     version=report['version'],rev=report['rev'],format=report.get('format','html'))
+                     version=report['version'],rev=report['rev'],format=report['format'])
         tasks.append(dict(id=task['id'],report=ref,otherReport=not ref and bool(task['report'] or task['otherReport'])))
     status=board['regression']
     state=dict(saved=status['saved'],outdated=status.get('outdated',False))
@@ -153,7 +125,7 @@ def source(board,inputs):
 
 def latest(db,rid,kind,include_text=False):
     fields='d.*' if include_text else 'd.rev,d.source,d.plan,d.summary,d.created'
-    return db.execute(f'''SELECT {fields},u.name AS author FROM regression_docs d JOIN users u ON u.id=d.uid
+    return db.execute(f'''SELECT {fields},u.name AS author FROM regression_docs d JOIN authors u ON u.id=d.uid
                          WHERE rid=? AND kind=? ORDER BY rev DESC LIMIT 1''',(rid,kind)).fetchone()
 
 

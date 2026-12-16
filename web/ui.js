@@ -118,7 +118,7 @@ function historyPanel(r){
    <dt>Релиз в отчёте</dt><dd>${esc(r.release||'Нет данных')}</dd></dl>
    ${pf(r.task)?`<a class="btn" rel="noopener noreferrer" target="_blank" href="${pf(r.task)}">${icon('out')}Задача в Planfix</a>`:''}
    <div>${r.history.map((v,i)=>`<div class="between history"><div><a class="name" href="${link(v)}">v${v.version}${v.rev>1?' · редакция '+v.rev:''}${i?'':' · текущая'}</a>
-     <div class="light">${v.legacy?'Архив':date(v.day)} · ${esc(v.author)} · ${size(v.size)}</div></div>
+     <div class="light">${date(v.day)} · ${esc(v.author)} · ${size(v.size)}</div></div>
      <div class="row"><button data-act="copy" data-url="${link(v)}" class="small-btn" aria-label="Скопировать ссылку" title="Копировать ссылку">${icon('link')}</button>
      <a class="small-btn" href="/file/${v.id}/download" aria-label="Скачать v${v.version}" title="Скачать исходный файл">${icon('download')}</a></div></div>`).join('')}</div>`,true)
 }
@@ -176,7 +176,10 @@ function memberRow(p, pending=false){
       ${note?`<p class="note">${note}</p>`:''}
     </div></div>
     <span class="role">${names[p.role]}</span>
-    ${editable||pending?`<button class="text-btn" data-act="${pending?'revoke':'edit'}" data-uid="${p.id}">${pending?'Отозвать':'Изменить'}</button>`:''}
+    ${editable||pending?`<div class="member-actions">${pending?
+      `<button class="text-btn" data-act="revoke" data-uid="${p.id}">Отозвать</button>`:
+      `<button class="text-btn" data-act="edit" data-uid="${p.id}">Изменить</button>
+       <button class="text-btn remove-member" data-act="remove-member" data-uid="${p.id}" aria-label="Удалить @${esc(p.login)}">Удалить</button>`}</div>`:''}
   </div>`
 }
 function settings(){
@@ -246,12 +249,20 @@ async function pairPage(nav){
 }
 function person(p){
   modal(p?'Изменить пользователя':'Пригласить коллегу',`<form id="person" class="stack">
-  ${p?`<b>${esc(p.name)} · @${esc(p.login)}</b><input type="hidden" name="id" value="${p.id}">`:
+  ${p?`<b>${esc(p.name)} · @${esc(p.login)}</b><input type="hidden" name="uid" value="${p.id}">`:
   '<label class="form">Имя<input name="name" maxlength="60" required></label><label class="form">Логин<input name="login" autocomplete="off" maxlength="40" required></label>'}
   ${roleSelect(p?p.role:'viewer')}<p class="muted">Наблюдатель читает отчёты. Тестировщик может публиковать проверки. Администратор управляет доступом и правит любые отчёты.</p>
   ${p?pwd('Новый пароль, если требуется','password',false):'<p class="info">Одноразовая ссылка действует 24 часа. Получатель задаст пароль самостоятельно.'+(session.external?'':' Сейчас ссылка работает только на этом ПК.')+'</p>'}
-  ${p?`<label class="row"><input type="checkbox" name="active" ${p.active?'checked':''}>Доступ разрешён</label>`:''}
   ${msg}<div class="actions">${button('close','Отмена')}<button class="btn primary">${p?'Сохранить':'Создать ссылку'}</button></div></form>`)
+}
+function confirmRemoval(p){
+  modal('Удалить пользователя?',`<p><b>${esc(p.name)}</b> · @${esc(p.login)}</p>
+    <p>Все сеансы завершатся, устройства QA Kit отключатся. Логин можно будет использовать снова.</p>
+    <p>Отчёты и результаты регресса сохранятся с именем автора. Восстановить учётную запись нельзя.</p>
+    ${msg}<div class="actions">${button('close','Отмена')}
+      <button class="btn confirm-removal" data-act="confirm-removal" data-uid="${p.id}">Удалить пользователя</button>
+    </div>`);
+  $('.actions [data-act=close]',dlg).focus()
 }
 async function join(){
   const token=location.hash.slice(6);
@@ -474,7 +485,7 @@ async function checksPage(nav){
 function scenarioRunner(item,marks,saveMarks,focus){
   const host=$('#run'),steps=item.steps;
   if(!steps.length){
-    host.innerHTML=`<div class="no-steps">${icon('list')}Для этой задачи нет импортированных сценариев.</div>`;
+    host.innerHTML=`<div class="no-steps">${icon('list')}Для этой задачи пока нет сценариев из отчётов QA.</div>`;
     return
   }
   const devices=[...new Set(steps.flatMap(c=>c.platforms||[]))];
@@ -660,6 +671,15 @@ async function act(b){
     try{await navigator.clipboard.writeText(field.value);b.textContent='Скопировано'}catch{b.textContent='Нажмите Ctrl+C'}
   }
   if(type==='edit')person(people.find(p=>p.id===Number(b.dataset.uid)))
+  if(type==='remove-member')confirmRemoval(people.find(p=>p.id===Number(b.dataset.uid)));
+  if(type==='confirm-removal'){
+    const {id,login}=people.find(p=>p.id===Number(b.dataset.uid));
+    b.disabled=true;
+    try{
+      await api('users/delete',{id,login,confirmed:true});
+      dlg.close();await route();toast('Пользователь @'+login+' удалён')
+    }finally{b.disabled=false}
+  }
 }
 document.addEventListener('click',e=>{
   const b=e.target.closest('[data-act]');
@@ -683,7 +703,7 @@ document.addEventListener('submit',async e=>{
       history.replaceState(null,'','/');await route();return
     }
     if(f.id==='person'){
-      if(!values.id){
+      if(!values.uid){
         const created=await api('invitations',values);
         await route();
         modal('Приглашение создано',`<p>Скопируйте ссылку для ${esc(values.name)}. Она показывается один раз и действует сутки.</p>
@@ -691,8 +711,7 @@ document.addEventListener('submit',async e=>{
           ${!session.external?'<div class="info">Локальная ссылка работает только на этом ПК.</div>':''}
           ${button('invite-copy','Скопировать ссылку','link','btn primary')}`);return
       }
-      if(values.id){values.id=Number(values.id);values.active=values.active==='on'}
-      await api('users',values)
+      await api('users',{id:Number(values.uid),role:values.role,password:values.password})
     }
     if(f.id==='pwd'){
       if(values.password!==values.confirm)throw Error('Пароли не совпадают.');

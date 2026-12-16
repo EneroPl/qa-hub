@@ -36,7 +36,7 @@ async function run() {
       if(url.pathname.startsWith('/api/') && Object.hasOwn(data,key))
         return route.fulfill({json:data[key], status:data[key] ? 200 : 401});
       const file = url.pathname.slice(1);
-      if(file.startsWith('file/'))return route.fulfill({contentType:'text/html',body:'<p>QA</p>'});
+      if(file.startsWith('file/'))return route.fulfill({contentType:'text/markdown',body:'# QA · Пример'});
       if(!['ui.js','ui.css','board.js','board.css','markdown.js','markdown.css','brand.svg',''].includes(file) && !file.startsWith('reports/')) return route.abort();
       return route.fulfill({path:path.join(files, !file||file.startsWith('reports/')?'index.html':file)});
     });
@@ -80,6 +80,16 @@ async function run() {
     await page.locator('[data-act=revoke]').waitFor();
     await check('team');
     assert.equal(await page.locator('.people > .userline').count(),4,'Each account and invite must be a separate row');
+    assert.equal(await page.locator('[data-act=remove-member]').count(),2);
+    await page.locator('[data-act=edit]').first().click();
+    assert.equal(await page.locator('#person [name=active]').count(),0);
+    await page.keyboard.press('Escape');
+    await page.locator('[data-act=remove-member]').first().click();
+    assert.ok((await page.locator('dialog').innerText()).includes(longest.login));
+    assert.equal(await page.locator('dialog .actions [data-act=close]:focus').count(),1);
+    await check('remove-member',[320,360,600,768,1366]);
+    await page.locator('dialog .actions [data-act=close]').click();
+    assert.equal(await page.locator('.people > .userline').count(),4);
     assert.equal(await page.locator('.profile .btn').count(),0,'Actions must be outside identity row');
     await page.locator('[data-act=invite]').click();
     await check('invite',[320,360,600,768,1366]);

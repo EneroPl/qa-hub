@@ -3,7 +3,7 @@ import json
 import re
 from functools import lru_cache
 
-from .reports import safe
+from .mdreports import safe
 from . import mdreports, regression
 from .planfix import BUG, task_checks, walk
 from .storage import catalog, location, Problem
@@ -33,7 +33,7 @@ def profile(db, uid, values):
 
 @lru_cache(maxsize=48)
 def details(path):
-    data = mdreports.registry(path)
+    data = mdreports.read(path)
     issues, checks = [], []
     for index, i in enumerate(data['issues']):
         if not i.get('incidental') and not i.get('technical'):
@@ -64,7 +64,6 @@ def review_issue(db,user,args):
             not isinstance(key,str) or not re.fullmatch(r'[1-9]\d{0,18}-[1-9]\d{0,8}',key)
             or args.get('action') not in ('dismiss','restore')):
         raise Problem('Выберите баг из отчёта QA.',422)
-    db.execute('BEGIN IMMEDIATE')
     task=build(db,rid,tid)['tasks'][0]
     remove=args['action']=='dismiss'
     collection=task['issues'] if remove else task.get('removedIssues',[])
@@ -76,17 +75,6 @@ def review_issue(db,user,args):
     else:
         db.execute('DELETE FROM dismissed_issues WHERE report=? AND item=?',(report,index))
     return dict(ok=True)
-
-
-def report_for(group, tag, unique):
-    if group:
-        for item in group['history']:
-            if item.get('legacy'):
-                continue
-            label = re.sub(r'\s+','',item.get('release','').lower()).removeprefix('релиз').removeprefix('v')
-            if label == tag[1:].lower() or (unique and label in ('','—','-',tag.split('.')[1])):
-                return item
-    return None
 
 
 def readiness(checklist, reopened=False):
@@ -159,22 +147,18 @@ def build(db, rid, only=None):
     members = json.loads(r['items'])
     if only and only not in members:
         raise Problem('Задачи больше нет в этом релизе.',404)
-    other = set()
     task_statuses, bug_statuses = set(), set()
     if not only:
         collect_statuses(members, task_statuses, bug_statuses)
-    for row in db.execute('SELECT items FROM releases WHERE id<>?',(rid,)):
-        siblings = json.loads(row['items'])
-        other.update(siblings)
-        if not only:
-            collect_statuses(siblings, task_statuses, bug_statuses)
+        for row in db.execute('SELECT items FROM releases WHERE id<>?',(rid,)):
+            collect_statuses(json.loads(row['items']), task_statuses, bug_statuses)
     records = {g['task']:g for g in catalog(db,only)}
     tasks = []
     for task, source in members.items():
         if only and only!=task:
             continue
         group = records.get(task)
-        report = report_for(group,r['tag'],task not in other)
+        report = regression.report_for(group['history'],task,r['tag']) if group else None
         issues, checks, removed = [], [], []
         if report:
             sha = db.execute('SELECT sha FROM reports WHERE id=?',(report['id'],)).fetchone()[0]

@@ -1,14 +1,12 @@
-"""Validated Markdown for new QA evidence. The historical registry is read only."""
+"""Validation and rendering for Markdown QA reports."""
 import hashlib
-import json
-import mmap
 import re
 from datetime import date
 
-from .reports import REGISTRY, safe
 from .storage import Problem
 
 LIMIT = 2 * 1024 * 1024
+TASK = r'[1-9][0-9]{0,9}'
 KEY = r'[A-Za-z0-9_][A-Za-z0-9_.-]{0,79}'
 STATUS = {'pass','fail','partial','na','unknown','note','blocked','skip'}
 VERDICTS = {'ok':'Принять','fix':'На доработку','other':'Без вердикта'}
@@ -17,6 +15,10 @@ PART = re.compile(rf'## (Проверка|Баг|Попутно|Техничес
 KINDS = {'Проверка':{'Роль','Условия','Шаги','Ожидание','Платформы','Смоук'},
          'issue':{'Описание','Проверка','Приоритет','Важность','Платформы'},
          'report':{'Задача','Версия','Дата','Релиз','Вердикт','Вывод','Ветка','Frontend','Backend'}}
+
+
+def safe(value, length=240):
+    return ' '.join(str(value or '').split())[:length]
 
 
 def decode(raw):
@@ -72,7 +74,7 @@ def fields(text):
 def parse(text):
     title,m,groups=fields(text)
     task=m.get('Задача','')
-    require(re.fullmatch('[1-9][0-9]{0,9}',task),'Укажите номер задачи Planfix.')
+    require(re.fullmatch(TASK,task),'Укажите номер задачи Planfix.')
     require(re.fullmatch('[1-9][0-9]{0,5}',m.get('Версия','')),'Версия должна быть целым числом от 1 до 999999.')
     require(re.fullmatch(r'v[0-9]{1,6}(?:\.[0-9]{1,6}){1,3}(?:[-+][\w.-]{1,32})?',m.get('Релиз','')),
             'Укажите тег релиза, например v3.34.0.')
@@ -122,21 +124,12 @@ def extract(raw, expected=None):
     data['checks']=len(data['checks'])
     for field in ('decision','branch','frontend','backend'):
         data[field]=safe(data[field],500)
-    return dict(**data,format='md',legacy=False,sha=hashlib.sha256(raw).hexdigest(),size=len(raw),
+    return dict(**data,format='md',sha=hashlib.sha256(raw).hexdigest(),size=len(raw),
                 bugs=len(issues)-side-technical,side=side,technical=technical)
 
 
-def registry(path):
-    with path.open('rb') as f, mmap.mmap(f.fileno(),0,access=mmap.ACCESS_READ) as buf:
-        if buf[:12].removeprefix(b'\xef\xbb\xbf').startswith(b'# QA '):
-            return parse(decode(buf[:]))
-        start=buf.find(REGISTRY)
-        if start>=0:
-            start+=len(REGISTRY)
-            end=buf.find(b'</script>',start,start+8*1024*1024)
-            if end>=0:
-                return json.loads(buf[start:end])
-    return {'checks':[],'issues':[]}
+def read(path):
+    return parse(decode(path.read_bytes()))
 
 
 def visible_text(text,hidden):
@@ -156,39 +149,8 @@ def visible_text(text,hidden):
     return '\n'.join(result).rstrip()+'\n'
 
 
-def render(path, report,hidden=()):
-    """Serve the exact Markdown input or a text projection of a historical QA registry."""
-    if report.get('format')=='md':
-        return visible_text(decode(path.read_bytes()),hidden)
-    data=registry(path)
-    lines=['# QA · '+report['title'],'',f"- Задача: {report['task']}",f"- Версия: {report['version']}"]
-    def add(label,value):
-        if value:
-            lines.append(f'- {label}: '+str(value).strip().replace('\r','').replace('\n','\n  '))
-    for label,field in [('Релиз','release'),('Дата','day'),('Вердикт','verdict'),('Вывод','decision'),
-                        ('Ветка','branch'),('Frontend','frontend'),('Backend','backend')]:
-        add(label,report.get(field))
-    if not data['checks'] and not data['issues']:
-        lines.extend(['','> Архив без реестра проверок. Подробности доступны в исходном файле.'])
-    for c in data['checks']:
-        lines.extend(['',f"## Проверка {c['id']} · {c.get('name') or c['id']}"])
-        for label,key in [('Роль','role'),('Условия','precondition'),('Шаги','actions'),('Ожидание','expected')]:
-            add(label,c.get(key))
-        add('Смоук','да' if c.get('smoke') else 'нет')
-        add('Платформы',', '.join(f"{p}={v.get('status','unknown')}" for p,v in cells(c)))
-        for p,v in cells(c):
-            if v.get('detail'):
-                lines.append(f"> {p} · {safe(v['detail'],4000)}")
-    for n,i in enumerate(data['issues'],1):
-        if n in hidden:
-            continue
-        kind='Техническое' if i.get('technical') else 'Попутно' if i.get('incidental') else 'Баг'
-        lines.extend(['',f"## {kind} {i['id']} · {i.get('title') or i['id']}"])
-        for label,k in [('Описание','summary'),('Проверка','criterion'),('Важность','severity'),('Приоритет','priority')]:
-            add(label,i.get(k))
-        if isinstance(i.get('platforms'),list):
-            add('Платформы',', '.join(map(str,i['platforms'])))
-    return '\n'.join(lines)+'\n'
+def render(path,hidden=()):
+    return visible_text(decode(path.read_bytes()),hidden)
 
 
 def cells(c):

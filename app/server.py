@@ -13,9 +13,9 @@ from http import HTTPStatus
 from urllib.parse import parse_qs, urlsplit, unquote
 from wsgiref.util import FileWrapper
 
-from .storage import (ROOT, TEMP, DATA, ROLES, database, public_user, matches, password, plan,
+from .storage import (ROOT, TEMP, ROLES, database, public_user, matches, password, plan,
                       latest, publish, cleanup, catalog, location, Problem)
-from .reports import TASK, report_csp
+from .mdreports import TASK
 from . import board, planfix, mdreports as md, regression, storage, compact, inbox
 
 WEB = ROOT / 'web'
@@ -91,7 +91,6 @@ def pair_device(db,user,args):
     request=args.get('request')
     if not isinstance(request,str) or not re.fullmatch('[A-Za-z0-9_-]{32}',request):
         raise Problem('Некорректная ссылка подключения.')
-    db.execute('BEGIN IMMEDIATE')
     now=int(time.time())
     pending=db.execute('SELECT * FROM codex_pending WHERE request=? AND expires>?',(request,now)).fetchone()
     if not pending:
@@ -159,16 +158,19 @@ def edit_users(db, user, args):
         target = args['id']
         if type(target) is not int or target in (1, user['id']):
             raise Problem('Нельзя изменить эту учётную запись.', 403)
-        result = db.execute('UPDATE users SET active=?, role=? WHERE id=?',
-                            (args.get('active') is True, role, target))
+        active = args.get('active')
+        if active is not None and type(active) is not bool:
+            raise Problem('Некорректный статус пользователя.')
+        result = db.execute('UPDATE users SET active=COALESCE(?,active), role=? WHERE id=?',
+                            (active, role, target))
         if not result.rowcount:
             raise Problem('Пользователь не найден.', 404)
         if args.get('password'):
             db.execute('UPDATE users SET secret=? WHERE id=?', (password(args['password']), target))
         db.execute('DELETE FROM sessions WHERE uid=?', (target,))
-        if args.get('password') or role=='viewer' or args.get('active') is not True:
+        if args.get('password') or role=='viewer' or active is False:
             db.execute('DELETE FROM codex_keys WHERE uid=?',(target,))
-        if role != 'admin' or args.get('active') is not True:
+        if role != 'admin' or active is False:
             db.execute('DELETE FROM invitations WHERE issuer=?', (target,))
     else:
         name = args.get('name')
@@ -183,6 +185,39 @@ def edit_users(db, user, args):
         except sqlite3.IntegrityError:
             raise Problem('Такой логин уже используется.', 409)
     return {'ok': True}
+
+
+def delete_user(db, user, args):
+    check_role(user,'admin')
+    target=args.get('id')
+    if type(target) is not int or not 0 < target < 2**63 or target in (1,user['id']):
+        raise Problem('Нельзя удалить владельца или собственную учётную запись.',403)
+    if args.get('confirmed') is not True:
+        raise Problem('Подтвердите удаление пользователя.')
+    row=db.execute('SELECT login FROM users WHERE id=?',(target,)).fetchone()
+    if not row:
+        raise Problem('Пользователь уже удалён.',404)
+    if row['login']!=args.get('login'):
+        raise Problem('Данные пользователя изменились. Обновите список.',409)
+    uploads=[TEMP/(r[0]+'.part') for r in db.execute('SELECT token FROM pending WHERE uid=?',(target,))]
+    for table in ('sessions','codex_keys','codex_devices','preferences','inbox_receipts','pending'):
+        db.execute(f'DELETE FROM {table} WHERE uid=?',(target,))
+    db.execute('DELETE FROM invitations WHERE issuer=?',(target,))
+    db.execute('DELETE FROM users WHERE id=?',(target,))
+    # Keep only a byline when a contribution still refers to it. Unassigned
+    # submissions remain in the admin queue and cannot be claimed by a new login.
+    db.execute('''DELETE FROM authors WHERE id=:uid
+                  AND NOT EXISTS (SELECT 1 FROM reports WHERE uid=:uid)
+                  AND NOT EXISTS (SELECT 1 FROM regression_docs WHERE uid=:uid)
+                  AND NOT EXISTS (SELECT 1 FROM dismissed_issues WHERE uid=:uid)
+                  AND NOT EXISTS (SELECT 1 FROM report_inbox WHERE uid=:uid OR reviewer=:uid)''',dict(uid=target))
+    db.commit()
+    for path in uploads:
+        try:
+            path.unlink(missing_ok=True)
+        except OSError:
+            log.warning('Temporary upload cleanup deferred until next startup')
+    return {'ok':True}
 
 
 def invitations(db, user, args=None, origin=ORIGIN):
@@ -202,7 +237,6 @@ def invitations(db, user, args=None, origin=ORIGIN):
     if role not in ROLES or not isinstance(name, str) or not 1 <= len(name.strip()) <= 60:
         raise Problem('Проверьте имя и роль.')
     login = validate_login(args.get('login'))
-    db.execute('BEGIN IMMEDIATE')
     cleanup(db)
     if db.execute('SELECT 1 FROM users WHERE login=? UNION ALL SELECT 1 FROM invitations WHERE login=?',
                   (login, login)).fetchone():
@@ -260,7 +294,7 @@ def preview(db, user, env):
                 raise Problem('Есть незавершённые загрузки. Закройте их или подождите до 30 минут.', 429)
             db.execute('INSERT INTO pending VALUES(?,?,?,?,?)',
                        (token, user['id'], int(time.time()), json.dumps(info), prev))
-        return dict(action=action, token=token, **{k:v for k,v in info.items() if k not in ('sha','scripts')})
+        return dict(action=action, token=token, **{k:v for k,v in info.items() if k!='sha'})
     except Exception:
         temp.unlink(missing_ok=True)
         raise
@@ -273,7 +307,6 @@ def finish(db, user, args, cancel=False):
     token = args.get('token')
     if not isinstance(token, str) or not re.fullmatch('[a-f0-9]{48}', token):
         raise Problem('Неизвестная загрузка.')
-    db.execute('BEGIN IMMEDIATE')
     row = db.execute('SELECT * FROM pending WHERE token=? AND uid=?', (token, user['id'])).fetchone()
     if not row or row['created'] < time.time()-1800:
         raise Problem('Загрузка истекла. Снова выберите файл.', 410)
@@ -324,25 +357,23 @@ def new_report(db,user,task,raw,confirmed,match=None,create=None):
 
 
 def cases(db):
-    path=DATA/'cases.json'
-    imported=json.loads(path.read_text('utf-8-sig')) if path.is_file() else []
     replaced=set()
     items=[]
     for group in catalog(db):
         for r in group['history']:
             pair=(r['task'],r.get('release'))
-            if r.get('format')!='md' or pair in replaced:
+            if pair in replaced:
                 continue
             file=location(db.execute('SELECT sha FROM reports WHERE id=?',(r['id'],)).fetchone()[0])
             if not file.is_file():
                 continue
             replaced.add(pair)
-            for c in md.registry(file)['checks']:
+            for c in md.read(file)['checks']:
                 items.append(dict(id=c['id'],title=c['name'],task=r['task'],taskTitle=r['title'],
                                   kind='Проверка',pre='\n'.join(filter(None,[c['role'],c['precondition']])),
                                   actions=c['actions'],expected=c['expected'],smoke=c['smoke'],
                                   platforms=list(c['cells']),release=r['release']))
-    return items+[c for c in imported if (str(c.get('task')),c.get('release')) not in replaced]
+    return items
 
 
 class Request:
@@ -409,7 +440,6 @@ class Request:
         if self.post:
             check_role(user,'tester','admin')
             raw=self.read_md()
-            db.execute('BEGIN IMMEDIATE')
         else:
             db.execute('BEGIN')
         data=board.build(db,rid)
@@ -430,6 +460,11 @@ class Request:
         row = db.execute('SELECT * FROM users WHERE login=? AND active=1', (login,)).fetchone()
         if not row or not matches(args.get('password'), row['secret']):
             raise Problem('Неверный логин или пароль.', 401)
+        db.execute('BEGIN IMMEDIATE')
+        row=db.execute('SELECT * FROM users WHERE id=? AND active=1 AND secret=?',
+                       (row['id'],row['secret'])).fetchone()
+        if not row:
+            raise Problem('Учётная запись изменилась. Войдите снова.',401)
         self.new_session(db, row['id'])
         return public_user(row)
 
@@ -455,6 +490,8 @@ class Request:
             if env.get('HTTP_ORIGIN') not in (None,origin):
                 raise Problem('Отклонён запрос с другого сайта.',403)
             with database() as db:
+                if self.post:
+                    db.execute('BEGIN IMMEDIATE')
                 return self.documents(db,codex_user(db,token))
         if self.post and path=='/api/codex/pair':
             if (env.get('HTTP_X_QA_PAIR')!='1' or env.get('HTTP_ORIGIN') or env.get('HTTP_COOKIE') or
@@ -484,6 +521,10 @@ class Request:
             if self.post and path == '/api/logout':
                 self.new_session(db)
                 return self.respond({'ok':True})
+            # Serialize authenticated writes with account deletion. The session
+            # and role must still be valid when the write lock is acquired.
+            if self.post:
+                db.execute('BEGIN IMMEDIATE')
             user = db.execute('''SELECT u.* FROM sessions s JOIN users u ON u.id=s.uid
                                   WHERE s.key=? AND s.expires>? AND u.active=1''',
                               (self.key,time.time())).fetchone()
@@ -528,6 +569,14 @@ class Request:
                     db.execute('DELETE FROM codex_keys WHERE uid=?',(user['id'],))
                     self.new_session(db,user['id'])
                     return self.respond({'ok':True})
+                if path == '/api/maintenance/retire-imports':
+                    check_role(user,'admin')
+                    if user['id']!=1 or local_setup:
+                        raise Problem('Только для владельца.',403)
+                    from .retire_imports import retire
+                    return self.respond(retire(db,args))
+                if path == '/api/users/delete':
+                    return self.respond(delete_user(db,user,args))
                 if path == '/api/users':
                     return self.respond(edit_users(db,user,args))
                 if path == '/api/invitations':
@@ -565,15 +614,11 @@ class Request:
                     if not item or not location(item['sha']).is_file():
                         raise Problem('Файл недоступен.',404)
                     file = location(item['sha'])
-                    markdown=json.loads(item['payload']).get('format')=='md'
                     if m[2] == 'download':
-                        filename = f"{item['task']}-Report-v{item['version']}."+('md' if markdown else 'html')
+                        filename = f"{item['task']}-Report-v{item['version']}.md"
                         self.headers.append(('Content-Disposition',f'attachment; filename="{filename}"'))
                         return self.respond(file, mime='application/octet-stream')
-                    if markdown:
-                        return self.respond(file,mime=MARKDOWN)
-                    return self.respond(file, mime='text/html; charset=utf-8',
-                                        csp=report_csp(json.loads(item['payload'])['scripts']))
+                    return self.respond(file,mime=MARKDOWN)
         raise Problem('Страница не найдена.',404)
 
     def documents(self,db,user):
@@ -621,7 +666,7 @@ class Request:
         if not row or not location(row['sha']).is_file():
             raise Problem('Отчёт не найден.',404)
         self.headers.append(('ETag',report_etag(db,row)))
-        return self.send_md(md.render(location(row['sha']),json.loads(row['payload']),storage.dismissed(db,row['id'])))
+        return self.send_md(md.render(location(row['sha']),storage.dismissed(db,row['id'])))
 
     def report_response(self,db,task,result):
         result['url']=f"/reports/{task}/v{result['version']}/r{result['rev']}"
@@ -645,7 +690,8 @@ class Request:
             match=self.env.get('HTTP_IF_MATCH')
             if not match:
                 raise Problem('Получите актуальный ETag перед публикацией.',409)
-        db.execute('BEGIN IMMEDIATE' if self.post else 'BEGIN')
+        if not self.post:
+            db.execute('BEGIN')
         if brief:
             task=brief[2]
             ref,path,tag=compact.selected_report(db,rid,task)
