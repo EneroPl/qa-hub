@@ -282,10 +282,13 @@ function chronicle(data){
     day=dateLabel;
     const time=stamp.toLocaleTimeString('ru-RU',{...bookZone,hour:'2-digit',minute:'2-digit'});
     const again=e.kind==='retest';
+    const added=e.added||e.kind==='added';
+    const labels=(added?'<span class="new-task">'+icon('bell')+'Новая задача</span>':'')+
+      (again?'<span>'+icon('sync')+'На ретест</span>':e.kind==='first'?'<span>'+icon('play')+'Первичный тест</span>':'');
     const action=e.read?'Отметить непрочитанным':'Отметить прочитанным';
     return heading+`<article class="notice ${again?'again':''} ${e.read?'seen':''}">
       <a href="${taskLink(t)}">
-        <div class="notice-heading"><span>${icon(again?'sync':'play')}${again?'На ретест':'Первичный тест'}</span>
+        <div class="notice-heading">${labels}
           <time datetime="${stamp.toISOString()}" title="Время по Москве">${time}</time></div>
         <div class="notice-ref">№${t.id} · ${esc(t.tag)}</div>
         <strong>${esc(t.name)}</strong><p>${esc(e.reason)}</p>
@@ -306,7 +309,7 @@ function chronicle(data){
       </div>
       <div class="book-sync-status" role="status" hidden></div>
       <div class="notices">${notices||`<div class="empty">${icon(bookFilter==='unread'?'ok':'history')}<h3>${bookFilter==='unread'?'Нет непрочитанных':'Событий пока нет'}</h3>
-        <p class="muted">Здесь появятся задачи, поступившие на первый тест или ретест.</p></div>`}
+        <p class="muted">Здесь появятся новые назначения, первичные тесты и ретесты.</p></div>`}
         ${data.more?button('book-more','Показать ещё','down'):''}</div>
     </div>
   </aside>`

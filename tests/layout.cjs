@@ -110,8 +110,8 @@ async function run() {
     data.taskbook={tasks:[],events:[],more:false,unread:0,stale:[]};
     await visit('/#taskbook','.book-welcome');
     await check('book-empty');
-    data.me.unread=2;
-    data.taskbook.unread=2;
+    data.me.unread=3;
+    data.taskbook.unread=3;
     data.taskbook.tasks=[
       ['Сортировка документов по дате','Очередь','Очередь'],
       ['Фильтр по участникам встречи','В работе','В ретест',2],
@@ -122,11 +122,15 @@ async function run() {
       ['Выбор часового пояса для встречи','В работе','Очередь'],
     ].map(([name,status,test,openBugs],i)=>({name,status,development:[{id:250+i,status}],id:String(100001+i),tests:test?[test]:[],release:22,tag:'v3.34.0',openBugs}));
     data.taskbook.events=[
-      {id:2,task:'100002',release:22,kind:'retest',created:Date.now()/1000,reason:'Тестовая подзадача №123456 · В ретест'},
+      {id:3,task:'100001',release:22,kind:'added',added:true,created:Date.now()/1000,reason:'Вам назначена тестовая подзадача в Planfix.'},
+      {id:2,task:'100002',release:22,kind:'retest',added:true,created:Date.now()/1000,reason:'Тестовая подзадача №123456 · В ретест'},
       {id:1,task:'100004',release:22,kind:'first',created:Date.now()/1000-600,reason:'Разработка выполнена, тестовой подзадачи ещё нет'}
     ];
     await page.reload();
     await page.locator('.notice').first().waitFor();
+    assert.deepEqual(await page.locator('.notice-heading span').allTextContents(),['Новая задача','Новая задача','На ретест','Первичный тест']);
+    assert.equal(await page.locator('.notice a').first().getAttribute('href'),'#releases/22/100001?from=taskbook');
+    assert.equal(await page.locator('.notice-flag').count(),3);
     assert.equal(await page.locator('[data-act=book-refresh]').count(),1);
     const switcher=page.getByRole('switch',{name:'Только непрочитанные'});
     await switcher.click();

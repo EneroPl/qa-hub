@@ -113,7 +113,7 @@ def reconcile(db,*,uid=None,release=None,items=None):
                 if key in muted:
                     continue
                 keep.add(key)
-                if key not in existing and taskbook.add(db,*key,r['tag'],source):
+                if key not in existing and taskbook.add(db,*key,r['tag'],source,automatic=True):
                     db.execute('INSERT INTO auto_follows VALUES(?,?,?)',key)
     db.executemany('DELETE FROM subscriptions WHERE uid=? AND rid=? AND task=?',existing-keep)
 

@@ -119,13 +119,20 @@ def subscribe(db,uid,args):
     return dict(subscribed=active,unread=unread(db,uid))
 
 
-def add(db,uid,rid,tid,tag,source):
+def add(db,uid,rid,tid,tag,source,*,automatic=False):
     now=int(time.time())
     if not db.execute('INSERT OR IGNORE INTO subscriptions VALUES(?,?,?,?)',(uid,rid,tid,now)).rowcount:
         return False
     tested=db.execute('SELECT 1 FROM tested_tasks WHERE rid=? AND task=?',(rid,tid)).fetchone()
     _,active_now=signals(tag,source,bool(tested))
+    # An assignment is one durable event, even with no browser connected.
+    # If it arrives with a handoff, mark that notice instead of counting it twice.
+    if automatic and not active_now:
+        active_now['added',None]='Вам назначена тестовая подзадача в Planfix.'
     for (kind,_),reason in active_now.items():
+        if automatic and kind!='added':
+            kind='added_'+kind
+            automatic=False
         db.execute('''INSERT INTO chronicle(uid,rid,task,kind,reason,created)
                       VALUES(?,?,?,?,?,?)''',(uid,rid,tid,kind,reason,now))
     return True
@@ -193,7 +200,8 @@ def page(db,uid,query):
     rows=db.execute('''SELECT * FROM chronicle WHERE uid=? AND id<?
                        AND (?='all' OR viewed IS NULL) ORDER BY id DESC LIMIT 51''',
                     (uid,int(cursor) if cursor else 2**63-1,mode)).fetchall()
-    events=[dict(id=e['id'],release=e['rid'],task=e['task'],kind=e['kind'],reason=e['reason'],
+    events=[dict(id=e['id'],release=e['rid'],task=e['task'],kind=e['kind'].removeprefix('added_'),
+                 added=e['kind']=='added' or e['kind'].startswith('added_'),reason=e['reason'],
                  created=e['created'],read=e['viewed'] is not None) for e in rows[:50]
             if (e['rid'],e['task']) in cards]
     return dict(tasks=sorted(cards.values(),key=lambda c:(c['since'],c['id']),reverse=True),

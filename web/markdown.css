@@ -70,5 +70,8 @@
 .issue-assets img,.issue-assets video{background:#eff3f8;display:block;width:100%;aspect-ratio:16/9;max-height:315px;object-fit:contain}
 .issue-assets img{cursor:zoom-in}
 .issue-assets figcaption{display:flex;align-items:center;justify-content:space-between;padding:4px 8px 4px 12px;gap:8px;font-size:13px}
+.issue-assets figcaption span{flex:1;min-width:0}
+.issue-assets figcaption .small-btn{flex:none}
+.copy-issue[aria-busy=true]{cursor:progress}
 .issue-actions{border-top:1px solid var(--edge);padding-top:8px}
 @media(max-width:600px){.issue-row>.issue-body{margin-left:0}.issue-body .copy-issue{white-space:normal;height:auto}}

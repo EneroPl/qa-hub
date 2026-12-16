@@ -2,6 +2,7 @@
 const $ = (s, root=document)=>root.querySelector(s);
 const app=$('#app'), dlg=$('#dialog');
 const paths={
+  copy:'M8 8h12v13H8zM15 5V3H3v13h2',
   taskbook:'M7 5H5a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2V7a2 2 0 0 0-2-2h-2M8 3h8v4H8zM8 13l3 3 5-6',
   bell:'M18 9a6 6 0 0 0-12 0c0 6-2.5 6-2.5 8h17C20.5 15 18 15 18 9M10 20a2.3 2.3 0 0 0 4 0',
   flag:'M5 21V4q3-2 7 0t7 0v10q-3 2-7 0t-7 0',
@@ -359,6 +360,7 @@ async function act(b){
   if(type==='close')dlg.close();
   if(type==='profile')openMenu(b);
   if(type==='planfix-copy')return copyIssue(b);
+  if(type==='copy-screenshot')return copyScreenshot(b);
   if(type==='employee')return employeeDialog(people.find(p=>p.id===Number(b.dataset.uid)));
   if(type==='history')historyPanel(byTask(b.dataset.task));
   if(type==='upload')showUpload();

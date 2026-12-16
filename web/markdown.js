@@ -212,7 +212,9 @@ function issueBody(issue,action=''){
     return `<figure>${m.mime.startsWith('video/')?
       `<video controls playsinline preload="none" aria-label="${label}" src="${url}"></video>`:
       `<a href="${url}" target="_blank" rel="noopener"><img loading="lazy" src="${url}" alt="${label}"></a>`}
-      <figcaption><span>${label}</span><a class="small-btn" aria-label="Скачать · ${label}" href="${url}" download>${icon('download')}</a></figcaption></figure>`
+      <figcaption><span>${label}</span>
+        ${m.mime.startsWith('image/')?button('copy-screenshot','Скопировать изображение · '+m.label,'copy','small-btn'):''}
+        <a class="small-btn" aria-label="Скачать · ${label}" href="${url}" download>${icon('download')}</a></figcaption></figure>`
   }).join('');
   return `<div class="issue-body">
     <button class="btn copy-issue" type="button" data-act="planfix-copy">${icon('link')}Скопировать в Planfix</button>
@@ -234,16 +236,48 @@ function reportView(chunks){
       <strong>${esc(i.title)}</strong></span>${arrow}</summary>${issueBody(i)}</details>`).join('')
 }
 
-async function copyIssue(b){
-  const row=b.closest('.issue-row'),body=b.closest('.issue-body');
-  const title=$('summary strong',row).textContent.replace(/\s*\((?:фронт|бек|бэк)\)/gi,'').trim();
-  const plain=[title],html=['<p><b>'+esc(title)+'</b></p>'];
+async function inlineScreenshot(img,remaining){
+  const response=await fetch(img.src,{mode:'same-origin',redirect:'error',signal:AbortSignal.timeout(20000)});
+  if(!response.ok||Number(response.headers.get('Content-Length'))>remaining)throw Error('Image unavailable');
+  const blob=await response.blob();
+  if(!/^image\/(png|jpeg|gif|webp)$/.test(blob.type)||!blob.size||blob.size>remaining)throw Error('Invalid image');
+  const url=await new Promise((resolve,reject)=>{
+    const reader=new FileReader();
+    reader.onload=()=>resolve(reader.result);
+    reader.onerror=()=>reject(reader.error);
+    reader.readAsDataURL(blob)
+  });
+  return {url,size:blob.size}
+}
+
+async function issueClipboard(body,title){
+  const plain=[title],html=['<strong>'+esc(title)+'</strong>'];
+  // Limit the combined size before base64 expansion. Always keep authenticated links.
+  let remaining=32*1024*1024,images=0,skipped=0,videos=0;
   for(const section of body.querySelectorAll('.issue-field:not(.retests),.reproduce,.issue-assets')){
     const heading=$('h4,summary',section).textContent;
-    const assets=[...section.querySelectorAll('figcaption')];
-    if(assets.length){
-      plain.push(heading+'\n'+assets.map(a=>a.textContent+' — '+$('a',a).href).join('\n'));
-      html.push('<p><b>'+esc(heading)+'</b><br>'+assets.map(a=>'<a href="'+esc($('a',a).href)+'">'+esc(a.textContent)+'</a>').join('<br>')+'</p>');
+    const label='<strong>'+esc(heading)+'</strong><br>';
+    if(section.classList.contains('issue-assets')){
+      const links=[],media=[];
+      for(const figure of section.querySelectorAll('figure')){
+        const caption=$('figcaption span',figure).textContent;
+        const href=$('a[download]',figure).href;
+        const link='<a href="'+esc(href)+'">'+esc(caption)+'</a>';
+        links.push(caption+' — '+href);
+        const img=$('img',figure);
+        if(!img){videos++;media.push(link);continue}
+        try{
+          const file=await inlineScreenshot(img,remaining);
+          remaining-=file.size;
+          const width=Math.min(640,img.naturalWidth||640);
+          media.push('<img src="'+file.url+'" alt="'+esc(caption)+'" width="'+width+'" style="max-width:100%;height:auto"><br>'+link);
+          images++
+        }catch{skipped++;media.push(link)}
+      }
+      if(links.length){
+        plain.push(heading+'\n'+links.join('\n'));
+        html.push(label+media.join('<br><br>'))
+      }
       continue
     }
     let text=$('div',section)?.textContent;
@@ -252,21 +286,56 @@ async function copyIssue(b){
       text=text.split('\n').map((s,i)=>(i+1)+'. '+s).join('\n')
     }
     plain.push(heading+'\n'+text);
-    html.push('<p><b>'+esc(heading)+'</b><br>'+esc(text).replace(/\n/g,'<br>')+'</p>')
+    html.push(label+esc(text).replace(/\n/g,'<br>'))
   }
-  const text=plain.join('\n\n');
+  // Editors stripping paragraph styles still preserve a blank line between sections.
+  return {text:plain.join('\n\n'),html:'<div style="color:#000;line-height:1.5">'+html.join('<br><br>')+'</div>',
+          images,skipped,videos}
+}
+
+async function copyIssue(b){
+  const title=$('summary strong',b.closest('.issue-row')).textContent.replace(/\s*\((?:фронт|бек|бэк)\)/gi,'').trim();
+  const payload=issueClipboard(b.closest('.issue-body'),title);
+  b.disabled=true;
+  b.setAttribute('aria-busy','true');
   try{
-    if(navigator.clipboard?.write&&window.ClipboardItem){
-      await navigator.clipboard.write([new ClipboardItem({
-        'text/plain':new Blob([text],{type:'text/plain'}),
-        'text/html':new Blob(['<div style="color:#000">'+html.join('')+'</div>'],{type:'text/html'})
-      })])
-    }else await navigator.clipboard.writeText(text);
-    toast('Скопировано для Planfix'+(body.querySelector('figure')?' · медиа по ссылкам QA Hub':''))
+    // Start the write in the click handler, before fetching protected images.
+    const format=(key,type)=>payload.then(data=>new Blob([data[key]],{type}));
+    await navigator.clipboard.write([new ClipboardItem({
+      'text/html':format('html','text/html'),'text/plain':format('text','text/plain')
+    })]);
+    const {images,skipped,videos}=await payload;
+    toast(['Скопировано для Planfix',images&&'Встроено изображений — '+images,
+      skipped&&'Только по ссылке — '+skipped+' изобр.',videos&&'Видео по ссылке'].filter(Boolean).join(' · '))
   }catch{
-    modal('Скопировать в Planfix','<p>Выделенный текст можно скопировать вручную.</p><textarea readonly rows="12" aria-label="Текст бага"></textarea>');
-    const field=$('textarea',dlg);field.value=text;field.select()
-  }
+    const {text,html,skipped}=await payload;
+    modal('Скопировать в Planfix','<p>Нажмите Ctrl+C, чтобы скопировать выделенный текст с форматированием и вложениями.'+
+      (skipped?' Часть изображений доступна только по ссылкам.':'')+'</p><textarea readonly rows="12" aria-label="Текст бага"></textarea>');
+    const field=$('textarea',dlg);field.value=text;field.select();
+    field.oncopy=e=>{
+      if(!e.clipboardData||field.selectionStart!==0||field.selectionEnd!==text.length)return;
+      e.preventDefault();
+      e.clipboardData.setData('text/html',html);
+      e.clipboardData.setData('text/plain',text)
+    }
+  }finally{b.disabled=false;b.removeAttribute('aria-busy')}
+}
+
+async function copyScreenshot(b){
+  const img=$('img',b.closest('figure'));
+  b.disabled=true;
+  try{
+    const png=async()=>{
+      await img.decode();
+      const canvas=document.createElement('canvas');
+      canvas.width=img.naturalWidth;canvas.height=img.naturalHeight;
+      canvas.getContext('2d').drawImage(img,0,0);
+      return new Promise((resolve,reject)=>canvas.toBlob(blob=>blob?resolve(blob):reject(Error('PNG')),'image/png'))
+    };
+    await navigator.clipboard.write([new ClipboardItem({'image/png':png()})]);
+    toast('Изображение скопировано. Вставьте его через Ctrl+V.')
+  }catch{toast('Не удалось скопировать изображение. Скачайте его и прикрепите к задаче.')}
+  finally{b.disabled=false}
 }
 document.addEventListener('toggle',e=>{
   if(e.target.matches?.('details.issue-row:not([open])'))for(const v of e.target.querySelectorAll('video'))v.pause()

@@ -302,7 +302,7 @@ class TaskbookTests(unittest.TestCase):
         self.user.request(prefs,dict(name='Admin',autoSubscribe=True,employee=one))
         other.request(prefs,dict(name='Tester',autoSubscribe=True,employee=two))
         self.assertTrue(self.user.request(BOOK)['tasks'][0]['automatic'])
-        self.assertEqual(len(self.notices()),1)
+        self.assertEqual([(n['kind'],n['added']) for n in self.notices()],[('retest',True)])
         self.assertFalse(other.request(BOOK)['tasks'])
         with storage.database() as db:
             self.assertEqual(live.state(db,1)['keys'],['800/901'])
@@ -333,6 +333,41 @@ class TaskbookTests(unittest.TestCase):
         self.sync('Архив')
         self.assertFalse(other.request(BOOK)['tasks'])
 
+    def test_new_assignments_are_durable_and_distinct_from_test_handoffs(self):
+        from app import follows,live
+        self.user.request('/api/planfix/accounts',dict(id=1,employee='user:55'))
+        self.user.request('/api/profile',dict(name='QA',autoSubscribe=True,employee='user:55'))
+        self.user.request(SUB,ON)
+        self.task['subtasks'].append(self.test)
+        self.task['assignments']={'601':dict(id='user:55',name='Someone')}
+        self.members['902']=dict(self.task,name='Another task')
+        self.members['903']=dict(self.task,name='Third task')
+        self.sync()
+        with storage.database() as db:
+            first=live.state(db,1)
+            self.assertEqual(first['keys'],['800/901','800/902','800/903'])
+            self.assertEqual(first['unread'],2)
+            follows.reconcile(db)
+            self.assertEqual(live.state(db,1),first)
+        self.sync()
+        notices=self.notices('unread')
+        self.assertCountEqual([(n['task'],n['kind'],n['added']) for n in notices],
+                              [('902','added',True),('903','added',True)])
+        for n in notices:
+            self.user.request(READ,dict(id=n['id'],read=True))
+        self.sync()
+        self.assertFalse(self.notices('unread'))
+        self.assertEqual(len(self.notices()),2)
+        self.members['902']['subtasks']=[self.dev,dict(self.test,status='В ретест')]
+        self.sync()
+        self.assertEqual([(n['task'],n['kind'],n['added']) for n in self.notices('unread')],
+                         [('902','retest',False)])
+        self.user.request(SUB,dict(ON,task='902',subscribe=False))
+        self.sync()
+        self.assertEqual([n['task'] for n in self.notices()],['903'])
+        self.sync('Архив')
+        self.assertFalse(self.notices())
+
     def test_minute_job_uses_committed_snapshot_only(self):
         from app import follows
         self.user.request('/api/planfix/accounts',dict(id=1,employee='user:55'))
@@ -347,6 +382,7 @@ class TaskbookTests(unittest.TestCase):
              patch.object(follows.time,'time',side_effect=None,return_value=120) as now:
             follows.tick()
             self.assertTrue(self.user.request(BOOK)['tasks'][0]['automatic'])
+            self.assertEqual([n['kind'] for n in self.notices()],['added'])
             self.task['assignments']['601']=None
             save()
             now.return_value=179
