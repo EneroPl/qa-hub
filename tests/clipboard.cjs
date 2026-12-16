@@ -4,6 +4,60 @@ const assert=require('node:assert/strict');
 const path=require('node:path');
 const {chromium}=require('playwright');
 
+async function checkQaKit(page,root){
+  // Use real task rendering and the system clipboard, with only synthetic snapshots.
+  const task={id:'901',name:'Поиск',status:'В ретест',readiness:'pending',updated:1,total:1,completed:0,
+    issues:[{key:'1-1',title:'Unrelated QA issue'}],checks:[],checklist:[{id:44,name:'Тест',status:'На тест',done:false}],
+    planfixIssues:[
+      {key:'pf-task-45',title:'Bug: Пробел',status:'На тест',description:'Текст <script> в поле\nСтрока два'},
+      {key:'pf-task-46',title:'Bug: <img src=x> Выдача',status:' В  РЕТЕСТ '},
+      {key:'pf-task-45',title:'Duplicate',status:'На тест'},
+      {key:'pf-task-47',title:'Closed',status:'В ретест',done:true},
+      {key:'pf-item-45',title:'Checklist item',status:'На тест'},
+      ...['На ревью','В работе','Очередь','Выполненная','Завершенная','На ретест','На тестировании'].map(
+        (status,i)=>({key:'pf-task-'+(50+i),title:'Excluded '+i,status}))
+    ]};
+  const release={id:80,tag:'v0.1.0',status:'В работе',tasks:[task]};
+  const methods=[];
+  await page.route('**/api/me',r=>r.fulfill({json:{user:{id:1,name:'QA',role:'tester'},releases:[release]}}));
+  await page.route('**/api/board/80/901',r=>{methods.push(r.request().method());return r.fulfill({json:release})});
+  await page.goto(root+'/#releases/80/901?from=taskbook');
+  const copy=page.locator('.kit-copy'),preview=page.locator('#kit-selection textarea');
+  const clipboard=()=>page.evaluate(async()=> (await navigator.clipboard.readText()).replace(/\r/g,''));
+  await page.locator('.kit-toggle').click();
+  assert.equal(await page.locator('#kit-selection img').count(),0);
+  const boxes=page.locator('#kit-selection input');
+  assert.equal(await boxes.count(),2);
+  const text=await preview.inputValue();
+  for(const value of ['№901','v0.1.0','Поиск','№45 · На тест','№46 · В ретест','> Текст <script> в поле\n> Строка два',
+                       'Описание отсутствует','вердикт'])assert(text.includes(value),value);
+  assert(!/Unrelated|Excluded|Closed|Duplicate|Checklist item/.test(text));
+  for(const width of [320,390,768,1280]){
+    await page.setViewportSize({width,height:810});
+    assert(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1),'overflow '+width)
+  }
+  await copy.click();
+  await page.getByText('Задание скопировано.',{exact:false}).waitFor();
+  assert.equal(await clipboard(),text);
+  await boxes.first().uncheck();
+  assert(!(await preview.inputValue()).includes('№45'));
+  await boxes.last().uncheck();
+  assert(await copy.isDisabled());
+  await boxes.first().check();
+  await copy.click();
+  await page.getByText('Задание скопировано.',{exact:false}).waitFor();
+  const one=await clipboard();
+  assert.equal(one,await preview.inputValue());
+  assert(!one.includes('№46'));
+  task.planfixIssues=task.planfixIssues.slice(5);
+  await copy.click();
+  await page.locator('#toast').filter({hasText:'Данные задачи изменились'}).waitFor();
+  assert(await copy.isDisabled());
+  assert.equal(await clipboard(),one);
+  assert(methods.length>=5&&methods.every(m=>m==='GET'));
+  console.log('QA Kit OK. Exact bug statuses, descriptions, selection, duplicate and stale snapshot handling.')
+}
+
 async function run(){
   const browser=await chromium.launch({headless:true,channel:process.env.QA_BROWSER||'chrome'});
   try{
@@ -89,6 +143,7 @@ async function run(){
     await page.waitForSelector('#dialog textarea');
     await page.keyboard.press('Control+c');
     assert.equal((await read()).html.split('data:image/png;base64,').length-1,2);
+    await checkQaKit(page,root);
     assert.deepEqual(errors,[]);
     console.log('OK. Two embedded images, HTML and plain text, paste, PNG, missing file and manual Ctrl+C.')
   }finally{await browser.close()}
