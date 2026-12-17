@@ -541,7 +541,7 @@ class ReleaseTests(unittest.TestCase):
         updated=self.client.request(endpoint+'/901')
         self.assertEqual(updated['tasks'][0]['status'],'Релиз')
         self.assertEqual(updated['synced'],before['synced'])
-        with patch.dict(os.environ,QA_PLANFIX_RELEASES='800'), patch.object(planfix,'_begin') as begin:
+        with patch.dict(os.environ,QA_PLANFIX_RELEASES='800',QA_PLANFIX_AUTO='1'), patch.object(planfix,'_begin') as begin:
             planfix.start()
             begin.assert_not_called()
 

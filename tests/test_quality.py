@@ -199,6 +199,31 @@ class QualityTests(unittest.TestCase):
         self.assertEqual(self.task_view()['planfixIssues'][0]['reports'][0]['item'],1)
         self.assertEqual(self.task_view()['issues'],[])
 
+    def test_default_manual_only_keeps_active_release_and_skips_all_background_reads(self):
+        self.snapshot()
+        with patch.dict(os.environ,QA_PLANFIX_RELEASES='801'):
+            os.environ.pop('QA_PLANFIX_AUTO',None)
+            self.assertTrue(planfix.enabled())
+            self.assertTrue(planfix.scheduled('В работе'))
+            self.assertFalse(self.c.request('/healthz')['planfixAuto'])
+            me=self.c.request('/api/me')
+            self.assertIsNone(me['releaseIntervalMinutes'])
+            self.assertFalse(me['releases'][0]['automatic'])
+            self.assertFalse(self.c.request('/api/board/800')['automatic'])
+            with patch.object(planfix,'_begin') as launch, patch.object(planfix,'fetch') as fetch, \
+                 patch.object(planfix.threading,'Thread') as thread:
+                planfix.start()
+                planfix.start_scheduler()
+                planfix.tick()
+                planfix._run([800],None,automatic=True)
+                thread.assert_not_called()
+                launch.assert_not_called()
+                fetch.assert_not_called()
+                launch.return_value={'running':True}
+                self.c.request('/api/sync',{'release':800},202)
+                launch.assert_called_once_with([800],None,fast=False)
+
+    @patch.dict(os.environ,QA_PLANFIX_AUTO='1')
     def test_automatic_selection_interval_busy_and_final_state(self):
         for rid,status in [(800,'В работе'),(801,'Тестирование'),(802,'Завершённая'),(803,'На паузе')]:
             self.release=status
@@ -242,6 +267,7 @@ class QualityTests(unittest.TestCase):
         for name in ('Завершён',' завершена ','Завершенный','Завершённая','Completed'):
             self.assertFalse(planfix.scheduled(name))
 
+    @patch.dict(os.environ,QA_PLANFIX_AUTO='1')
     def test_archive_stops_planfix_reads_until_manual_reopening(self):
         self.release='Архив'
         self.snapshot()

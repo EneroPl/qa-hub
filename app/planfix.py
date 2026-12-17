@@ -81,6 +81,15 @@ def enabled():
         r'https://[A-Za-z0-9-]+\.planfix\.(ru|com)/?', os.getenv('QA_PLANFIX_ORIGIN', '')))
 
 
+def auto_enabled():
+    # Polling and startup imports are opt-in. Manual reads only need credentials.
+    return os.getenv('QA_PLANFIX_AUTO') == '1' and enabled()
+
+
+def automatic_for(status):
+    return auto_enabled() and scheduled(status)
+
+
 def release_id(value):
     if not re.fullmatch('[1-9][0-9]{0,9}', str(value)):
         raise Problem('Укажите номер карточки релиза в Planfix.')
@@ -533,6 +542,8 @@ def load_descriptions(rid):
 def _run(ids, task, descriptions=False,fast=False,automatic=False,lease=None):
     _batch.automatic=automatic
     try:
+        if automatic and not auto_enabled():
+            return
         for rid in ids:
             _update(release=rid,done=0,total=1 if task else 0,tag='',error='',requests=0,reused=0,batched=0)
             try:
@@ -758,7 +769,7 @@ def configured():
 
 def start():
     """Import explicitly configured releases once."""
-    if not enabled():
+    if not auto_enabled():
         return
     with database() as db:
         known = {row['id'] for row in db.execute('SELECT id FROM releases')}
@@ -768,7 +779,7 @@ def start():
 
 
 def tick():
-    if not enabled() or progress().get('running'):
+    if not auto_enabled() or progress().get('running'):
         return
     with database() as db:
         rows=db.execute('''SELECT id,status FROM releases JOIN monitoring ON rid=id
@@ -780,7 +791,7 @@ def tick():
 
 
 def start_scheduler():
-    if not enabled():
+    if not auto_enabled():
         return
     def loop():
         # Let the initial health check and slot switch finish first.

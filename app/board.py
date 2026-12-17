@@ -5,12 +5,12 @@ from functools import lru_cache
 
 from .mdreports import safe
 from . import mdreports, regression, quality
-from .planfix import BUG, task_checks, walk, scheduled
+from .planfix import BUG, task_checks, walk, automatic_for
 from .storage import catalog, Problem
 
 
 def releases(db):
-    rows = [dict(row,automatic=scheduled(row['status'])) for row in db.execute('SELECT id,tag,status,synced,error FROM releases')]
+    rows = [dict(row,automatic=automatic_for(row['status'])) for row in db.execute('SELECT id,tag,status,synced,error FROM releases')]
     return sorted(rows, key=lambda r: tuple(map(int, re.findall(r'[0-9]+',r['tag'])[:3])), reverse=True)
 
 
@@ -232,7 +232,7 @@ def build(db, rid, only=None, *, evidence=None):
                 item['removedIssues']=removed
         tasks.append(item)
     result = dict(tasks=tasks,synced=r['synced'],error=r['error'],tag=r['tag'],status=r['status'],id=rid)
-    result['automatic']=scheduled(r['status'])
+    result['automatic']=automatic_for(r['status'])
     monitor=db.execute('''SELECT seq,observed,last_auto,coalesce(i.qa,0) AS qaSeq
                           FROM monitoring m LEFT JOIN release_index i USING(rid) WHERE rid=?''',(rid,)).fetchone()
     if monitor:

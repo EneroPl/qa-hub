@@ -526,7 +526,7 @@ class Request:
         devices=[dict(d) for d in db.execute(
             'SELECT id,code,created FROM codex_devices WHERE uid=? ORDER BY id DESC',(user['id'],))]
         return self.respond(dict(user=public_user(user),canTest=can_test,setup=local_setup,external=bool(EXTERNAL),
-                                 codexDevices=devices,releaseIntervalMinutes=planfix.INTERVAL//60,
+                                 codexDevices=devices,releaseIntervalMinutes=planfix.INTERVAL//60 if planfix.auto_enabled() else None,
                                  inboxCount=inbox.pending(db,user,count=True),
                                  unread=taskbook.unread(db,user['id']) if can_test else 0,
                                  autoFollow=follows.profile(db,user['id']) if can_test else None,
@@ -600,7 +600,7 @@ class Request:
         with database() as db:
             if not self.post and path == '/healthz':
                 db.execute('SELECT id FROM users WHERE id=1').fetchone()
-                return self.respond({'revision': REVISION})
+                return self.respond({'revision': REVISION, 'planfixAuto': planfix.auto_enabled()})
             if self.post and path == '/api/join':
                 result = redeem(db,self.body())
                 if 'id' in result:

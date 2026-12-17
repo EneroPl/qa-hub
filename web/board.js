@@ -33,7 +33,8 @@ function planfixSettings(){
   const status=!session.connected?'Не настроен':failed?'Ошибка обновления':'Подключён';
   return `<section class="box stack planfix">
     <div class="between wrapline"><h2>Planfix</h2><span class="pill ${!session.connected?'':failed?'fix':'ok'}">${status}</span></div>
-    <p>${session.connected?'Только чтение. Обновление каждые '+(session.releaseIntervalMinutes||15)+' минут, полная сверка раз в час.':'Для подключения администратору нужно указать домен и токен на сервере.'}</p>
+    <p>${!session.connected?'Для подключения администратору нужно указать домен и токен на сервере.':
+      session.releaseIntervalMinutes?'Только чтение. Обновление каждые '+session.releaseIntervalMinutes+' минут, полная сверка раз в час.':'Только чтение. Обновление из Planfix запускается вручную.'}</p>
   </section>`
 }
 async function releasePage(nav){
